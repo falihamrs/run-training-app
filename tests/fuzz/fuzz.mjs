@@ -16,7 +16,7 @@ const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 214748364
 const pick = (a) => a[Math.floor(rnd() * a.length)];
 const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
 const fails = [];
-const stats = { plans: 0, refused: 0, edits: 0, editOk: 0, swapOk: 0, swapAiOk: 0, aiOk: 0, regens: 0, parses: 0, previews: 0 };
+const stats = { plans: 0, refused: 0, edits: 0, editOk: 0, swapOk: 0, swapAiOk: 0, awayOk: 0, tuneUpOk: 0, aiOk: 0, regens: 0, parses: 0, previews: 0 };
 const bad = (area, label, msg) => { if (fails.length < 40) fails.push(`[${area}] ${label}: ${msg}`); };
 const nextMon = (d) => { let x = addDays(d, 1); while (new Date(x + 'T00:00Z').getUTCDay() !== 1) x = addDays(x, 1); return x; };
 
@@ -53,17 +53,17 @@ function checkPlan(p, s, label, area) {
       if (!x.edited && unavailable.includes(x.weekday)) bad(area, label, `${x.id} on unavailable day`);
       if (W.totalMinutes(x.steps) !== x.plannedMin) bad(area, label, `${x.id} steps ${W.totalMinutes(x.steps)} != ${x.plannedMin}`);
       if (x.plannedMin < 15) bad(area, label, `${x.id} ${x.plannedMin} min`);
-      if (x.plannedVertM > (400 * x.plannedMin) / 60 + 0.5) bad(area, label, `${x.id} ${x.plannedVertM} m in ${x.plannedMin} min`);
+      if (x.code !== 'BR' && x.plannedVertM > (400 * x.plannedMin) / 60 + 0.5) bad(area, label, `${x.id} ${x.plannedVertM} m in ${x.plannedMin} min`);
       if (x.plannedVertM && s.race.mode === 'trail' && !x.edited && !['hills', 'incline'].includes(s.schedule.dayTerrain[x.weekday]) && x.role !== 'L') bad(area, label, `${x.id} ${x.code}/${x.role} ${x.plannedVertM} m climbs on a flat day (${w.phase}, locked ${!!w.locked})`);
       if (!Number.isFinite(x.plannedMin)) bad(area, label, `${x.id} minutes ${x.plannedMin}`);
     }
   }
 }
 
-function randomChange(plan) {
+function randomChange(plan, today = plan.startDate) {
   const all = plan.weeks.flatMap((w) => w.workouts).filter((x) => x.role !== 'RACE');
   const w = pick(all.length ? all : [{ id: 'w1-Mon' }]);
-  switch (int(0, 8)) {
+  switch (int(0, 9)) {
     case 0: return { op: 'move', workout: w.id, to: pick([...WEEKDAYS, 'xyz', '']), ...(rnd() < 0.3 ? { week: (Number(String(w.id).match(/^w(\d+)-/)?.[1]) || 1) + pick([-1, 1, 1, 2, 0]) } : {}) };
     case 1: return { op: 'duration', workout: w.id, minutes: pick([int(5, 400), '30', null, -1, 1e9]) };
     case 2: return { op: 'easy', workout: w.id, minutes: pick([undefined, int(10, 120)]) };
@@ -75,6 +75,13 @@ function randomChange(plan) {
       return { op: 'swap', workout: w.id, with: pick(week && rnd() < 0.85 ? week.workouts : all).id };
     }
     case 7: return { op: 'swap', workout: w.id, with: pick([undefined, '', w.id, 'w999-Mon', pick(all).id]) };
+    case 8: {
+      const ahead = all.filter((x) => x.date >= today && x.date <= addDays(plan.raceDate, -14));
+      const d = pick(ahead.length && rnd() < 0.8 ? ahead : all.length ? all : [{ date: plan.startDate }]).date ?? plan.startDate;
+      return rnd() < 0.5
+        ? { op: 'away', from: d, to: addDays(d, pick([0, 2, 6, 13, 27, 30, -1])), mode: pick(['pause', 'easier', 'x']) }
+        : { op: 'tuneUp', date: pick([d, plan.raceDate, 'x']), distanceKm: pick([5, 10, 21.1, 10, 0, 120, '12']), gainM: pick([0, 300, 1500, 300, 9000]), minutes: pick([null, '', 45, null, 3]) };
+    }
     default: return { op: 'move', workout: 'w999-Mon', to: 'Tue' };
   }
 }
@@ -93,7 +100,7 @@ for (let i = 0; i < N; i++) {
   const inPlan = addDays(plan.weeks[0].start, int(0, Math.max(0, plan.weeks.length * 7 - 1)));
   for (let k = 0; k < 6; k++) {
     const source = rnd() < 0.5 ? 'ai' : 'manual';
-    const changes = Array.from({ length: int(1, 3) }, () => randomChange(plan));
+    const changes = Array.from({ length: int(1, 3) }, () => randomChange(plan, inPlan));
     let out;
     try { out = applyChanges(plan, changes, { today: inPlan, source }); } catch (e) { bad('edits', label, `threw on ${JSON.stringify(changes)}: ${e.message}`); break; }
     stats.edits += changes.length;
@@ -101,6 +108,8 @@ for (let i = 0; i < N; i++) {
       if (!res.ok) { if (!res.error) bad('edits', label, `refused without text ${JSON.stringify(res.change)}`); continue; }
       stats.editOk++;
       if (res.change.op === 'swap') { stats.swapOk++; if (source === 'ai') stats.swapAiOk++; }
+      if (res.change.op === 'away') stats.awayOk++;
+      if (res.change.op === 'tuneUp') stats.tuneUpOk++;
       if (source === 'ai') {
         stats.aiOk++;
         if (res.warnings.length) bad('edits', label, `AI change applied with warnings ${res.warnings}`);
@@ -119,6 +128,37 @@ for (let i = 0; i < N; i++) {
       if (JSON.stringify(back.weeks) !== JSON.stringify(plan.weeks)) bad('edits', label, 'undo did not restore weeks');
       if (rnd() < 0.3) plan = back; else plan = out.plan;
     }
+  }
+
+  // ---- time away and tune-up races with sensible values (the random edits above rarely hit them)
+  for (let k = 0; k < 3; k++) {
+    const ahead = plan.weeks.flatMap((w) => w.workouts).filter((x) => x.date >= inPlan && x.role !== 'RACE');
+    if (!ahead.length) break;
+    const d = pick(ahead).date;
+    const c = rnd() < 0.5
+      ? { op: 'away', from: d, to: addDays(d, int(0, 20)), mode: pick(['pause', 'easier']) }
+      : { op: 'tuneUp', date: d, distanceKm: pick([5, 10, 15, 21.1]), gainM: pick([0, 200, 800]), name: 'Fuzz' };
+    let out;
+    try { out = applyChanges(plan, [c], { today: inPlan, source: 'manual' }); } catch (e) { bad('adjust', label, `threw on ${JSON.stringify(c)}: ${e.message}`); break; }
+    const res = out.results[0];
+    if (!res.ok) { if (!res.error) bad('adjust', label, `refused without text ${JSON.stringify(c)}`); continue; }
+    stats[c.op === 'away' ? 'awayOk' : 'tuneUpOk']++;
+    checkPlan(out.plan, s, label, 'adjust');
+    const before = new Map(plan.weeks.flatMap((w) => w.workouts).map((w) => [w.id, w]));
+    for (const w of out.plan.weeks.flatMap((x) => x.workouts)) {
+      const was = before.get(w.id);
+      if (w.date < inPlan && JSON.stringify(w) !== JSON.stringify(was)) bad('adjust', label, `${c.op} changed past ${w.id}`);
+      if (c.op === 'away' && w.date >= d && w.date <= c.to && c.mode === 'pause' && w.role !== 'RACE' && !was?.edited && was) bad('adjust', label, `pause left ${w.id}`);
+      if (c.op === 'away' && was && w.role !== 'RACE' && w.plannedMin > was.plannedMin) bad('adjust', label, `away made ${w.id} longer`);
+    }
+    if (c.op === 'tuneUp') {
+      const br = out.plan.weeks.flatMap((x) => x.workouts).filter((x) => x.code === 'BR' && x.date === d);
+      if (br.length !== 1) bad('adjust', label, `tune-up on ${d}: ${br.length} races`);
+      const hardNear = out.plan.weeks.flatMap((x) => x.workouts).filter((x) => x.code !== 'BR' && x.code !== 'EZ' && ['Q1', 'Q2', 'M'].includes(x.role) && Math.abs((Date.parse(x.date) - Date.parse(d)) / 864e5) <= 2 && x.date >= inPlan);
+      for (const x of hardNear) if (!before.get(x.id)?.edited && before.get(x.id)?.role === x.role && x.date !== d) bad("adjust", label, `hard ${x.id} ${x.date} ${x.role} ${x.code} ${x.plannedMin} was ${JSON.stringify([before.get(x.id)?.date, before.get(x.id)?.role, before.get(x.id)?.edited])} next to the tune-up on ${d}, today ${inPlan}`);
+    }
+    if (JSON.stringify(undoLast(out.plan).weeks) !== JSON.stringify(plan.weeks)) bad('adjust', label, 'undo did not restore');
+    plan = out.plan;
   }
 
   // ---- regenerate from inside the plan

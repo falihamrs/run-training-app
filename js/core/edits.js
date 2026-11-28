@@ -4,6 +4,7 @@
 // matched to a workout are never changed.
 import { WEEKDAYS, addDays, diffDays, nextMonday } from './dates.js';
 import * as W from './plan/workouts.js';
+import { riegelTime } from './riegel.js';
 
 export const MIN_RUN_MIN = 15;
 export const MAX_RUN_MIN = 360;
@@ -94,6 +95,15 @@ function setMinutes(plan, w, steps) {
   w.plannedMin = min;
 }
 
+// turns a run into an easy run of `min` minutes, keeping some climbing on a hills or incline day
+function makeEasy(plan, w, min) {
+  const climbs = plan.mode === 'trail' && (w.terrain === 'hills' || w.terrain === 'incline') && w.plannedVertM > 0;
+  const vert = climbs ? Math.min(Math.round((w.plannedVertM * min) / w.plannedMin / 10) * 10, Math.floor((400 * min) / 60 / 10) * 10) : 0;
+  const steps = W.easySteps(min, { zone: 'Z2', flat: !climbs, climbM: vert || 0 });
+  const km = plan.mode === 'trail' ? null : Math.round(((min * 60) / easyPaceOf(plan)) * 10) / 10;
+  Object.assign(w, { code: 'EZ', name: W.NAMES.EZ, role: 'E', steps, plannedMin: W.totalMinutes(steps), plannedVertM: vert, plannedKm: km, notes: [] });
+}
+
 // training-rule checks on the plan after an edit; returns messages
 function ruleProblems(plan, week, w, before, { moved = false, oldMin = null } = {}) {
   const out = [];
@@ -131,6 +141,8 @@ function ruleProblems(plan, week, w, before, { moved = false, oldMin = null } = 
  *   { op: 'easy', workout, minutes? }             becomes an easy run (default: same length, at most 45 min)
  *   { op: 'rest', workout }                       removed: a rest day
  *   { op: 'scaleWeek', week, factor }             every changeable workout in the week, 0.5 to 1.1
+ *   { op: 'away', from, to, mode: 'pause'|'easier' }  time away or not feeling 100% (by hand only)
+ *   { op: 'tuneUp', date, distanceKm, gainM?, name?, minutes? }  a tune-up (B) race with a mini taper (by hand only)
  * @returns {{ ok:boolean, plan?:object, error?:string, warnings:string[], summary?:string }}
  */
 export function applyChange(planIn, change, { today, source = 'manual', runs = [], at = null } = {}) {
@@ -139,6 +151,8 @@ export function applyChange(planIn, change, { today, source = 'manual', runs = [
   const op = change?.op;
   if (op === 'scaleWeek') return scaleWeek(plan, change, { today, source, runs, at });
   if (op === 'swap') return swapWorkouts(plan, change, { today, source, runs, at });
+  if (op === 'away') return timeAway(plan, change, { today, source, runs, at });
+  if (op === 'tuneUp') return addTuneUp(plan, change, { today, source, runs, at });
   if (!['move', 'duration', 'easy', 'rest'].includes(op)) return fail(`Unknown change "${op}".`);
   const lock = lockReason(plan, change.workout, { today, source, runs });
   if (lock) return fail(lock);
@@ -203,12 +217,8 @@ export function applyChange(planIn, change, { today, source = 'manual', runs = [
     if (!isRun(w)) return fail('Only runs can become an easy run.');
     const min = change.minutes == null ? Math.min(w.plannedMin, 45) : Math.round(Number(change.minutes));
     if (!Number.isFinite(min) || min < MIN_RUN_MIN || min > MAX_RUN_MIN) return fail(`Give a length between ${MIN_RUN_MIN} and ${MAX_RUN_MIN} minutes.`);
-    const climbs = plan.mode === 'trail' && (w.terrain === 'hills' || w.terrain === 'incline') && w.plannedVertM > 0;
-    const vert = climbs ? Math.min(Math.round((w.plannedVertM * min) / w.plannedMin / 10) * 10, Math.floor((400 * min) / 60 / 10) * 10) : 0;
-    const steps = W.easySteps(min, { zone: 'Z2', flat: !climbs, climbM: vert || 0 });
-    const km = plan.mode === 'trail' ? null : Math.round(((min * 60) / easyPaceOf(plan)) * 10) / 10;
     summary = `${label} → easy run ${min} min`;
-    Object.assign(w, { code: 'EZ', name: W.NAMES.EZ, role: 'E', steps, plannedMin: W.totalMinutes(steps), plannedVertM: vert, plannedKm: km, notes: [] });
+    makeEasy(plan, w, min);
   }
   if (w && op !== 'rest') w.edited = true;
   retotal(plan, week);
@@ -292,8 +302,154 @@ function scaleWeek(plan, change, { today, source, runs, at }) {
   return { ok: true, plan, warnings: problems, summary };
 }
 
-function log(plan, { source, change, summary, at, warnings }) {
-  plan.edits = [...(plan.edits ?? []), { at: at ?? new Date().toISOString(), source, change: clone(change), summary, reason: change.reason ?? null, warnings }];
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+const ROUGH = new Set(['Q1', 'Q2', 'M', 'L']);
+
+// changes one run for time away or a tune-up race: 'rest' removes it, a number of minutes makes it easy
+// (`keepLong` keeps a long run's role so the week still shows its long run)
+function ease(plan, week, w, how, note, { easy = false } = {}) {
+  if (how === 'rest') { week.workouts = week.workouts.filter((x) => x !== w); return 'removed'; }
+  const min = Math.max(MIN_RUN_MIN, Math.min(MAX_RUN_MIN, round5(how)));
+  if (easy && ROUGH.has(w.role)) makeEasy(plan, w, Math.min(min, w.plannedMin));
+  else if (w.role === 'L' || w.role === 'E' || w.role === 'R' || w.code === 'EZ' || w.code === 'SHK') {
+    if (min >= w.plannedMin) return null;
+    setMinutes(plan, w, resizeEasy(w, min));
+  } else makeEasy(plan, w, Math.min(min, w.plannedMin));
+  w.edited = true;
+  w.notes = [...(w.notes ?? []), note];
+  return 'eased';
+}
+
+const changeable = (plan, w, ctx) => w.role !== 'RACE' && !lockReason(plan, w.id, ctx);
+const fmtDay = (d) => { const [y, m, dd] = d.split('-').map(Number); return `${dd} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]}`; };
+
+/**
+ * Time away or not feeling 100%: the days from `from` to `to` become rest ('pause') or gentle running
+ * ('easier'), then a return period eases back in: up to 7 days after a pause, up to 4 after easier days.
+ */
+export const AWAY_MAX_DAYS = 28;
+function timeAway(plan, change, { today, source, runs, at }) {
+  const fail = (error) => ({ ok: false, error, warnings: [] });
+  if (source === 'ai') return fail('Time away is set by hand on the Plan page.');
+  const mode = change.mode === 'easier' ? 'easier' : change.mode === 'pause' ? 'pause' : null;
+  if (!mode) return fail('Choose whether to rest completely or to keep running easy.');
+  if (!ISO.test(change.from ?? '') || !ISO.test(change.to ?? '')) return fail('Give the first and the last day.');
+  if (change.to < change.from) return fail('The last day is before the first day.');
+  if (change.to < today) return fail('These days are already past; only today and later days can change.');
+  const from = change.from < today ? today : change.from;
+  const days = diffDays(change.from, change.to) + 1;
+  if (days > AWAY_MAX_DAYS) return fail(`Time away can cover at most ${AWAY_MAX_DAYS} days. For longer breaks, regenerate the plan when you are back.`);
+  if (change.to >= plan.raceDate || from >= plan.raceDate) return fail('The race falls inside this period. Change the race in Settings, or end the time away earlier.');
+  const back = mode === 'pause' ? Math.min(7, Math.max(3, days)) : Math.min(4, days);
+  const backEnd = addDays(change.to, back);
+  const ctx = { today, source, runs };
+  const touched = new Set();
+  let removed = 0, eased = 0;
+  const label = `${fmtDay(change.from)} to ${fmtDay(change.to)}`;
+  for (const week of plan.weeks) {
+    for (const w of [...week.workouts]) {
+      if (w.date < from || w.date > backEnd || !changeable(plan, w, ctx)) continue;
+      let how;
+      if (w.date <= change.to) {
+        if (mode === 'pause' || w.role === 'S') how = 'rest';
+        else how = ROUGH.has(w.role) ? (w.role === 'L' ? w.plannedMin * 0.6 : Math.min(40, w.plannedMin * 0.6)) : w.plannedMin * 0.7;
+      } else {
+        if (w.role === 'S') continue;
+        const longCut = mode === 'pause' && days >= 7 ? 0.7 : 0.85;
+        how = w.role === 'L' ? w.plannedMin * longCut : ROUGH.has(w.role) ? Math.min(45, w.plannedMin * 0.8) : w.plannedMin * 0.85;
+      }
+      const r = ease(plan, week, w, how, w.date <= change.to ? `Eased: ${mode === 'pause' ? 'time away' : 'not feeling 100%'} (${label}).` : `Eased: return after ${label}.`);
+      if (!r) continue;
+      if (r === 'removed') removed++; else eased++;
+      touched.add(week);
+    }
+  }
+  if (!touched.size) return fail('Nothing in these days can change (past, matched, locked or already easy).');
+  for (const week of touched) { sortWeek(week); retotal(plan, week); }
+  const warnings = [];
+  if (days > 14) warnings.push('More than two weeks away: consider regenerating the plan from next Monday so it starts from what you can run now.');
+  const summary = `${mode === 'pause' ? 'Time away' : 'Not feeling 100%'} ${label}: ${removed ? `${removed} workout${removed === 1 ? '' : 's'} removed` : ''}${removed && eased ? ', ' : ''}${eased ? `${eased} eased` : ''}, easing back in until ${fmtDay(backEnd)}`;
+  log(plan, { source, change, summary, at, warnings, weeks: [...touched].map((w) => w.n) });
+  return { ok: true, plan, warnings, summary };
+}
+
+/** Estimated minutes for a tune-up race, from the main race estimate. */
+export function tuneUpMinutes(plan, distanceKm, gainM = 0) {
+  const r = plan.race ?? {};
+  if (plan.mode === 'trail') {
+    const mid = r.expectedDurationMin ? (r.expectedDurationMin[0] + r.expectedDurationMin[1]) / 2 : null;
+    const eMain = r.kmEffort ?? (r.distanceKm ?? 0) + (r.elevationGainM ?? 0) / 100;
+    if (mid && eMain > 0) return Math.round(mid * Math.pow((distanceKm + gainM / 100) / eMain, 1.06));
+  } else if (r.predictedSec && r.distanceKm) return Math.round(riegelTime(r.predictedSec, r.distanceKm, distanceKm) / 60);
+  return Math.round(distanceKm * (easyPaceOf(plan) * 0.85) / 60);
+}
+
+/**
+ * A tune-up (B) race: it takes the place of the run on that day and of the week's main quality session,
+ * the 3 days before are kept easy (a mini taper) and the 2 days after are easy or rest.
+ */
+function addTuneUp(plan, change, { today, source, runs, at }) {
+  const fail = (error) => ({ ok: false, error, warnings: [] });
+  if (source === 'ai') return fail('Tune-up races are added by hand on the Plan page.');
+  const date = change.date;
+  if (!ISO.test(date ?? '')) return fail('Give the date of the tune-up race.');
+  if (date < today) return fail('That date is in the past.');
+  if (diffDays(date, plan.raceDate) < 14) return fail('A tune-up race needs to be at least 2 weeks before your main race.');
+  const week = plan.weeks.find((x) => date >= x.start && date <= addDays(x.start, 6));
+  if (!week) return fail('That date is outside the plan.');
+  if (week.locked) return fail(`Week ${week.n} is locked because it was already trained when the plan was regenerated.`);
+  if (week.workouts.some((x) => x.code === 'BR')) return fail(`Week ${week.n} already has a tune-up race.`);
+  const km = Number(change.distanceKm);
+  if (!Number.isFinite(km) || km < 1 || km > 100) return fail('Give a distance between 1 and 100 km.');
+  const trail = plan.mode === 'trail';
+  const gain = trail ? Math.max(0, Math.round(Number(change.gainM) || 0)) : 0;
+  if (gain > 6000) return fail('Give the climbing in metres, at most 6000.');
+  const est = change.minutes != null && change.minutes !== '' ? Math.round(Number(change.minutes)) : tuneUpMinutes(plan, km, gain);
+  if (!Number.isFinite(est) || est < 5 || est > 900) return fail('Give the expected time in minutes, between 5 and 900.');
+  const ctx = { today, source, runs };
+  const touched = new Set([week]);
+  const day = WEEKDAYS[(diffDays(week.start, date) + 7) % 7];
+  for (const w of week.workouts.filter((x) => x.date === date)) {
+    if (!changeable(plan, w, ctx)) return fail(`${w.name} on that day cannot change (${lockReason(plan, w.id, ctx) ?? 'it is the race'}).`);
+  }
+  const replaced = week.workouts.filter((x) => x.date === date).map((x) => x.name);
+  week.workouts = week.workouts.filter((x) => x.date !== date);
+  const name = String(change.name ?? '').trim().slice(0, 60);
+  const title = `Tune-up race${name ? `: ${name}` : ''}, ${km} km${gain ? `, ${gain} m` : ''}`;
+  const steps = [{ kind: 'warmup', durationMin: 12, zone: 'Z2' }, { kind: 'work', durationMin: est, zone: est > 90 ? 'Z3' : 'Z4', flat: !gain, ...(gain ? { climbM: gain } : {}), note: `Race ${km} km${gain ? ` with ${gain} m of climbing` : ''}; practise race-day routine and fuelling` }];
+  const br = { id: `w${week.n}-${day}`, date, weekday: day, week: week.n, code: 'BR', name: title, role: 'Q1', terrain: trail ? (gain ? 'hills' : 'flat') : 'flat',
+    steps, plannedMin: W.totalMinutes(steps), plannedKm: km, plannedVertM: gain, notes: ['A tune-up race: run it hard or as a controlled rehearsal. The days around it are kept easy.'], locked: false, edited: true };
+  week.workouts.push(br);
+  let eased = 0;
+  const note = `Eased around the tune-up race on ${fmtDay(date)}.`;
+  for (const wk of plan.weeks) {
+    for (const w of [...wk.workouts]) {
+      if (w === br || !changeable(plan, w, ctx)) continue;
+      const d = diffDays(date, w.date);
+      let how = null;
+      if (w.role === 'S' && (d === -1 || d === 1)) how = 'rest';
+      else if (w.role === 'S') continue;
+      else if (d >= -3 && d <= -1 && ROUGH.has(w.role)) how = w.role === 'L' ? w.plannedMin * 0.6 : Math.min(40, w.plannedMin);
+      else if (d >= 1 && d <= 2) how = ROUGH.has(w.role) ? Math.min(35, w.plannedMin) : Math.min(40, w.plannedMin);
+      else if (wk === week && w.role === 'Q1') how = Math.min(45, w.plannedMin); // the race is this week's main session
+      if (how == null) continue;
+      if (ease(plan, wk, w, how, note, { easy: d >= 1 })) { eased++; touched.add(wk); }
+    }
+  }
+  for (const wk of touched) { sortWeek(wk); retotal(plan, wk); }
+  const warnings = [];
+  const target = trail ? week.targetHours * 60 : week.targetKm;
+  const now = trail ? week.plannedMin : week.plannedKm;
+  if (target > 0 && now > 1.1 * target) warnings.push(`Week ${week.n} is now ${Math.round((100 * now) / target)}% of its target ${trail ? 'time' : 'distance'}. Consider making another run of that week a rest day.`);
+  if (week.kind === 'down') warnings.push(`Week ${week.n} is a down week, meant for recovery.`);
+  if (week.phase === 'taper') warnings.push('This is a taper week; a hard race now can leave you tired for the main race.');
+  const summary = `${title} added on ${day} ${date} (about ${Math.round(est)} min)${replaced.length ? `, replacing ${replaced.join(' and ')}` : ''}; ${eased} workout${eased === 1 ? '' : 's'} around it eased`;
+  log(plan, { source, change, summary, at, warnings, weeks: [...touched].map((w) => w.n) });
+  return { ok: true, plan, warnings, summary };
+}
+
+function log(plan, { source, change, summary, at, warnings, weeks = null }) {
+  plan.edits = [...(plan.edits ?? []), { at: at ?? new Date().toISOString(), source, change: clone(change), summary, reason: change.reason ?? null, warnings, ...(weeks ? { weeks } : {}) }];
 }
 
 /**
@@ -329,5 +485,6 @@ export function undoLast(plan) {
 export function editsLostByRegen(plan, from) {
   const rebuilt = new Set(plan.weeks.filter((w) => w.start >= from).map((w) => w.n));
   return plan.weeks.filter((w) => rebuilt.has(w.n)).flatMap((w) => w.workouts).filter((w) => w.edited).length
-    + (plan.edits ?? []).filter((e) => e.change?.op === 'rest' && rebuilt.has(Number(String(e.change.workout).match(/^w(\d+)-/)?.[1]))).length;
+    + (plan.edits ?? []).filter((e) => e.change?.op === 'rest' && rebuilt.has(Number(String(e.change.workout).match(/^w(\d+)-/)?.[1]))).length
+    + (plan.edits ?? []).filter((e) => e.change?.op === 'away' && (e.weeks ?? []).some((n) => rebuilt.has(n))).length;
 }

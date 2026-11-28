@@ -194,6 +194,19 @@ with the same three choices. Planned vs actual CSV has one row per planned worko
 (distance, time, pace, HR, climb, differences) and one row per run that matches no workout, sorted by date.
 File names carry the dates when a range is used.
 
+**Adjust for life.** Under the plan header, "Adjust for life" has two forms. *Time away or not feeling
+100%*: pick the first and last day (up to 28) and either rest completely (the runs and strength sessions
+are removed) or keep running easy and shorter (hard sessions become easy runs, about 60–70% of the
+time). Afterwards the plan eases you back in: after a full rest, up to 7 days with no hard sessions and
+shorter runs (long runs at 70% after a week or more away); after easy days, up to 4 days. Past days,
+matched runs and the race are never changed, and the race cannot fall inside the period. *Tune-up race*:
+a date at least 2 weeks before the race, the distance (and climbing for trail), optionally a name and
+expected time (estimated from your race prediction if left empty). It replaces the run on that day and
+the week's main quality session; hard sessions in the 3 days before are made easy, the 2 days after are
+easy runs, and strength the day before and after is dropped. You are warned when the week ends far over
+its target or is a down or taper week. Both are ordinary edits: Undo reverses them and regenerating
+replaces them. They are added by hand only; an AI answer cannot add them.
+
 **Calendar.** "Calendar (.ics)" in the Files row downloads one all-day event per workout (title with length
 and climbing, the steps in the description) for the chosen range. Import it into Google Calendar, Apple
 Calendar or Outlook. It is a one-time copy: after you edit or regenerate the plan, export again, ideally into

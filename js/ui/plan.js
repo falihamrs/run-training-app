@@ -12,7 +12,7 @@ import { actualCsv, resolveRange } from '../core/exportRange.js';
 import { clipWeeks, rangeLabel } from '../core/rangeUtil.js';
 import { planIcs } from '../core/calendar.js';
 import { readiness } from '../core/readiness.js';
-import { applyChanges, canUndo, editsLostByRegen, lockReason, undoLast } from '../core/edits.js';
+import { AWAY_MAX_DAYS, applyChanges, canUndo, editsLostByRegen, lockReason, tuneUpMinutes, undoLast } from '../core/edits.js';
 import { applyPlanItems, parseChangeBlock, previewChanges, settingsWith } from '../core/aiChanges.js';
 import { esc, fmtDate } from './util.js';
 
@@ -39,7 +39,7 @@ async function copyText(text) {
 }
 
 export function mountPlan(el, { storage, today, getSettings, getHistory, goto, onUseThreshold = () => {}, isSettingsDirty = () => false, getBackupInfo = async () => null, applySettings = null }) {
-  const state = { plan: null, messages: [], loaded: false, notice: null, confirmRegen: false, confirmNew: false, open: new Set(), runs: [], suggestState: {}, backup: null, editing: null, editMsg: null, ai: null, pick: null, notesOpen: false, fileRange: 'all', expFrom: '', expTo: '' };
+  const state = { plan: null, messages: [], loaded: false, notice: null, confirmRegen: false, confirmNew: false, open: new Set(), runs: [], suggestState: {}, backup: null, editing: null, editMsg: null, ai: null, pick: null, notesOpen: false, fileRange: 'all', expFrom: '', expTo: '', adjustOpen: false, adj: { from: '', to: '', mode: 'pause', date: '', km: '', gain: '', name: '', min: '' } };
 
   const ctx = () => {
     const s = getSettings();
@@ -112,6 +112,7 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
       ${notesHtml()}
       ${state.notice ? `<p class="notice ${state.notice.kind}" data-notice role="status">${esc(state.notice.text)}</p>` : ''}
       ${fileExportHtml()}
+      ${adjustHtml()}
       ${aiExportHtml()}
       <p class="row">
         ${state.confirmRegen
@@ -134,6 +135,41 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
       <label>From <input type="date" data-exp="from" value="${esc(state.expFrom)}" min="${esc(p.startDate)}" max="${esc(p.raceDate)}"></label>
       <label>To <input type="date" data-exp="to" value="${esc(state.expTo)}" min="${esc(p.startDate)}" max="${esc(p.raceDate)}"></label>
       <span class="muted">Leave one empty for no limit. Used by the exports set to Custom dates.</span></p>`;
+  }
+
+  /** Time away / not feeling 100% and tune-up races: two small forms that become plan edits (undo works). */
+  function adjustHtml() {
+    const a = state.adj;
+    const p = state.plan;
+    const trail = p.mode === 'trail';
+    const tuneUps = p.weeks.flatMap((w) => w.workouts).filter((w) => w.code === 'BR');
+    const km = Number(a.km);
+    const est = km > 0 ? tuneUpMinutes(p, km, trail ? Number(a.gain) || 0 : 0) : null;
+    const msg = state.editMsg?.id === 'adjust' ? `<p class="notice ${state.editMsg.kind} small" role="status">${esc(state.editMsg.text)}</p>` : '';
+    return `<details class="adjust" data-adjust ${state.adjustOpen ? 'open' : ''}><summary><strong>Adjust for life</strong> <span class="muted small">time away, not feeling 100%, a tune-up race${tuneUps.length ? ` · ${tuneUps.length} tune-up race${tuneUps.length === 1 ? '' : 's'} planned` : ''}</span></summary>
+      <div class="adjust-grid">
+        <fieldset><legend>Time away or not feeling 100%</legend>
+          <div class="row"><label>First day <input type="date" data-adj="from" value="${esc(a.from)}" min="${esc(today)}" max="${esc(p.raceDate)}"></label>
+          <label>Last day <input type="date" data-adj="to" value="${esc(a.to)}" min="${esc(a.from || today)}" max="${esc(p.raceDate)}"></label></div>
+          <div class="row" role="radiogroup" aria-label="What to do on those days">
+            <label class="inline"><input type="radio" name="adj-mode" data-adj="mode" value="pause" ${a.mode !== 'easier' ? 'checked' : ''}> Rest completely</label>
+            <label class="inline"><input type="radio" name="adj-mode" data-adj="mode" value="easier" ${a.mode === 'easier' ? 'checked' : ''}> Keep running, easy and shorter</label></div>
+          <p class="muted small">Up to ${AWAY_MAX_DAYS} days. Afterwards the plan eases you back in: up to a week of shorter runs with no hard sessions after a full rest, a few days after easy days.</p>
+          <p><button type="button" data-act="away">Adjust these days</button></p>
+        </fieldset>
+        <fieldset><legend>Tune-up race</legend>
+          <div class="row"><label>Date <input type="date" data-adj="date" value="${esc(a.date)}" min="${esc(today)}" max="${esc(addDays(p.raceDate, -14))}"></label>
+          <label>Distance (km) <input type="number" data-adj="km" value="${esc(a.km)}" min="1" max="100" step="0.1" inputmode="decimal" class="short"></label>
+          ${trail ? `<label>Climbing (m) <input type="number" data-adj="gain" value="${esc(a.gain)}" min="0" max="6000" step="10" class="short"></label>` : ''}</div>
+          <div class="row"><label>Name <input type="text" data-adj="name" value="${esc(a.name)}" maxlength="60" placeholder="optional"></label>
+          <label>Expected time (min) <input type="number" data-adj="min" value="${esc(a.min)}" min="5" max="900" class="short" placeholder="${est ? `about ${est}` : 'auto'}"></label></div>
+          <p class="muted small">At least 2 weeks before your race. It replaces that day's run and the week's main quality session; the 3 days before and the 2 after are kept easy.</p>
+          <p><button type="button" data-act="tune-up">Add tune-up race</button></p>
+        </fieldset>
+      </div>
+      ${msg}
+      <p class="muted small">Both are ordinary edits: "Undo last change" reverses them, and regenerating replaces them.</p>
+    </details>`;
   }
 
   function fileExportHtml() {
@@ -784,6 +820,26 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     }
   });
 
+  const onAdj = (e) => {
+    const t = e.target;
+    if (!t.dataset?.adj) return;
+    state.adj[t.dataset.adj] = t.value;
+    // update the form in place: a re-render here would swallow a click on the button next to it
+    if (t.dataset.adj === 'from') {
+      const to = el.querySelector('[data-adj="to"]');
+      if (to) { to.min = t.value || today; if (!state.adj.to || state.adj.to < t.value) { state.adj.to = t.value; to.value = t.value; } }
+    }
+    if ((t.dataset.adj === 'km' || t.dataset.adj === 'gain') && state.plan) {
+      const km = Number(state.adj.km);
+      const est = km > 0 ? tuneUpMinutes(state.plan, km, state.plan.mode === 'trail' ? Number(state.adj.gain) || 0 : 0) : null;
+      const min = el.querySelector('[data-adj="min"]');
+      if (min) min.placeholder = est ? `about ${est}` : 'auto';
+    }
+  };
+  el.addEventListener('input', onAdj);
+  el.addEventListener('change', onAdj);
+  el.addEventListener('toggle', (e) => { if (e.target.matches?.('details[data-adjust]')) state.adjustOpen = e.target.open; }, true);
+
   el.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-act],[data-copy-workout],[data-copy-week],[data-go],[data-sg],[data-test],[data-edit],[data-edit-do],[data-scale-do],[data-ai-threshold]');
     if (!b) return;
@@ -859,6 +915,17 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
       a.download = `run-plan-${state.plan.raceDate}${suffix(range)}.csv`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      return;
+    }
+    if (act === 'away' || act === 'tune-up') {
+      const a = state.adj;
+      state.adjustOpen = true;
+      const change = act === 'away'
+        ? { op: 'away', from: a.from, to: a.to || a.from, mode: a.mode }
+        : { op: 'tuneUp', date: a.date, distanceKm: a.km, gainM: a.gain, name: a.name, minutes: a.min === '' ? null : a.min };
+      await commit([change], { focus: 'adjust' });
+      if (state.editMsg?.kind !== 'error') state.adj = act === 'away' ? { ...a, from: '', to: '' } : { ...a, date: '', km: '', gain: '', name: '', min: '' };
+      if (state.editMsg?.kind !== 'error') render();
       return;
     }
     if (act === 'ics') {
