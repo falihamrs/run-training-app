@@ -1,5 +1,5 @@
 // Offline support: network first, falling back to the cache, so updates arrive as soon as you are online.
-const CACHE = 'run-training-planner-v32';
+const CACHE = 'run-training-planner-v33';
 const ASSETS = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const ASSETS = [
   "./js/core/export.js",
   "./js/core/exportRange.js",
   "./js/core/rangeUtil.js",
+  "./js/core/runNotes.js",
   "./js/core/readiness.js",
   "./js/core/geo.js",
   "./js/core/history.js",
@@ -42,6 +43,7 @@ const ASSETS = [
   "./js/ui/history.js",
   "./js/ui/housekeeping.js",
   "./js/ui/plan.js",
+  "./js/ui/runNotesForm.js",
   "./js/ui/settings.js",
   "./js/ui/util.js",
   "./js/vendor/dexie.mjs",

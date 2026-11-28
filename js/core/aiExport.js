@@ -1,6 +1,7 @@
 // A Markdown report of the plan and the training actually done, written to be pasted into an AI chat.
 // It carries the context an AI needs to judge the plan: race, thresholds, zones, schedule, then each
 // week with planned versus done, and each workout with the run matched to it.
+import { hasNotes, notesText } from './runNotes.js';
 import { addDays, diffDays, weekdayOf } from './dates.js';
 import { clipWeeks, inRange, rangeLabel } from './rangeUtil.js';
 import { stepLines } from './export.js';
@@ -41,6 +42,7 @@ function runLine(run, trail) {
     run.race ? 'RACE' : null,
   ].filter(Boolean);
   const lines = [parts.join(', ')];
+  if (hasNotes(run)) lines.push(`How it felt (my notes) — ${notesText(run)}`);
   if (run.laps?.length >= 2 && run.laps.length <= 40) {
     const typed = run.manualClimb?.basis === 'laps' ? run.manualClimb : null;
     const laps = run.laps.map((l, i) => {

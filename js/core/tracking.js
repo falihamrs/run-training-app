@@ -60,6 +60,27 @@ export function weekProgress(week, runs, today, mode) {
 }
 
 /** Compare a matched run with its prescription. */
+/**
+ * How close a done workout came to the plan, by time on trail plans and by distance on road plans
+ * (time when no distance is planned). Bands as in common training logs: within 20% on plan, 50–79% or
+ * 121–150% a little off, beyond that well off; a past workout with no run is missed.
+ * @returns {{ level:'green'|'yellow'|'orange'|'red'|null, ratio:number|null, basis:'time'|'distance'|null, label:string }}
+ */
+export function compliance(workout, run, today, mode) {
+  const none = { level: null, ratio: null, basis: null, label: '' };
+  if (!workout || workout.role === 'S') return none;
+  if (!run) return workout.date < today && workout.role !== 'RACE' ? { level: 'red', ratio: 0, basis: null, label: 'missed' } : none;
+  const byKm = mode !== 'trail' && workout.plannedKm > 0;
+  const planned = byKm ? workout.plannedKm : workout.plannedMin;
+  if (!(planned > 0)) return none;
+  const ratio = (byKm ? run.distanceKm : run.movingSec / 60) / planned;
+  const basis = byKm ? 'distance' : 'time';
+  const pct = Math.round(ratio * 100);
+  if (ratio >= 0.8 && ratio <= 1.2) return { level: 'green', ratio, basis, label: `on plan (${pct}% of planned ${basis})` };
+  if (ratio >= 0.5 && ratio <= 1.5) return { level: 'yellow', ratio, basis, label: `${ratio < 1 ? 'a little short' : 'a little long'} (${pct}% of planned ${basis})` };
+  return { level: 'orange', ratio, basis, label: `${ratio < 1 ? 'well short' : 'well over'} (${pct}% of planned ${basis})` };
+}
+
 export function compareRun(workout, run) {
   return {
     minDiff: Math.round(run.movingSec / 60 - workout.plannedMin),

@@ -193,3 +193,28 @@ details.adjust > summary { cursor: pointer; }
 .adjust .row label.inline input { width: auto; margin: 0; }
 .adjust input[type="date"] { width: 10.5rem; }
 .adjust input[data-adj="name"] { width: 14rem; }
+
+/* How it felt */
+form.run-notes { border: 1px solid var(--line); border-radius: 8px; padding: .5rem .75rem; margin: .5rem 0; background: var(--bg); }
+form.run-notes .row { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: flex-start; }
+form.run-notes label:not(.inline) { display: flex; flex-direction: column; gap: .2rem; font-size: .9rem; }
+form.run-notes fieldset.feel { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: center; }
+form.run-notes fieldset.feel legend { font-size: .9rem; padding: 0; margin-bottom: .2rem; width: 100%; }
+form.run-notes label.inline { display: inline-flex; align-items: center; gap: .3rem; font-size: .9rem; white-space: nowrap; }
+form.run-notes label.inline input { width: auto; margin: 0; }
+form.run-notes textarea { width: 100%; box-sizing: border-box; font: inherit; }
+form.run-notes .note-label { margin-top: .4rem; }
+.felt { font-size: .85rem; }
+
+/* Done vs planned (compliance) */
+:root { --serious: #b54708; --serious-bg: #fdeee3; }
+@media (prefers-color-scheme: dark) { :root { --serious: #ffab70; --serious-bg: #3a2618; } }
+.cmp { display: inline-block; font-size: .78rem; padding: 0 .45rem; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+.cmp-green { color: var(--ok); background: var(--ok-bg); border-color: var(--ok); }
+.cmp-yellow { color: var(--warn); background: var(--warn-bg); border-color: var(--warn); }
+.cmp-orange { color: var(--serious); background: var(--serious-bg); border-color: var(--serious); }
+.cmp-red { color: var(--err); background: var(--err-bg); border-color: var(--err); }
+.cmp-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; vertical-align: middle; margin-left: 2px; border: 0; padding: 0; }
+.cmp-dot.cmp-green { background: var(--ok); } .cmp-dot.cmp-yellow { background: var(--warn); } .cmp-dot.cmp-orange { background: var(--serious); } .cmp-dot.cmp-red { background: var(--err); }
+.daystrip .item.cmp-bg-green { background: var(--ok-bg); } .daystrip .item.cmp-bg-yellow { background: var(--warn-bg); }
+.daystrip .item.cmp-bg-orange { background: var(--serious-bg); } .daystrip .item.cmp-bg-red { background: var(--err-bg); }

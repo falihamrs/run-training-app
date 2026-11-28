@@ -8,12 +8,14 @@ import { runsByWorkout, suggestMatch } from '../core/tracking.js';
 import { activityTzOffsetMin, diffDays } from '../core/dates.js';
 import { MAX_INCLINE_PCT, MAX_SPLIT_GAIN_M, clearManualClimbPatch, convertValues, defaultBasis, lapSplits, manualClimbPatch, splitGains, splitsFor, validateSplitValues } from '../core/splits.js';
 import { esc, fmtDate } from './util.js';
+import { notesBadge, notesText } from '../core/runNotes.js';
+import { notesFormHtml, readNotesForm } from './runNotesForm.js';
 
 const fmtKm = (v) => (v == null ? '–' : v.toFixed(1));
 const CONF = { high: 'High', medium: 'Medium', low: 'Low' };
 
 export function mountHistory(el, { storage, getSettings, today, tzOffsetMin = null, onUseThreshold, getPlan = () => null, getContext = () => null, onMatchChange = () => {} }) {
-  const state = { runs: [], selfReport: null, results: [], busy: false, acceptOther: false, error: null, climb: null };
+  const state = { runs: [], selfReport: null, results: [], busy: false, acceptOther: false, error: null, climb: null, notesFor: null, notesError: null };
 
   async function reload() {
     if (!storage) return;
@@ -179,10 +181,11 @@ export function mountHistory(el, { storage, getSettings, today, tzOffsetMin = nu
     const rows = [...state.runs].reverse().map((r) => `<tr>
       <td>${esc(fmtDate(r.date))}</td><td>${r.distanceKm.toFixed(1)}</td><td>${formatDuration(r.movingSec)}</td>
       <td>${formatPace(r.avgPaceSecPerKm)}${r.indoor ? ' <span class="tag" title="No GPS in the file. Its pace is not used for threshold pace.">indoor</span>' : ''}</td><td>${r.avgHr ? Math.round(r.avgHr) : '–'}</td><td>${Math.round(r.gainM)}${r.manualClimb ? ' <span class="tag">typed</span>' : ''} <button type="button" class="link" data-climb="${r.id}" aria-label="Edit climbing for the run on ${esc(r.date)}">edit</button></td><td>${esc(r.terrain)}</td>${getPlan() ? `<td>${matchOptions(r)}</td>` : ''}
+      <td class="felt">${notesBadge(r) ? `<span title="${esc(notesText(r))}">${esc(notesBadge(r))}</span> ` : ''}<button type="button" class="link" data-notes="${r.id}" aria-label="How the run on ${esc(fmtDate(r.date))} felt">${notesBadge(r) ? 'edit' : 'add'}</button></td>
       <td><label class="inline"><input type="checkbox" data-race="${r.id}" ${r.race ? 'checked' : ''}> race</label></td>
-      <td><button type="button" class="link danger-link" data-del="${r.id}">Delete</button></td></tr>`).join('');
+      <td><button type="button" class="link danger-link" data-del="${r.id}">Delete</button></td></tr>${state.notesFor === r.id ? `<tr class="notes-row"><td colspan="${getPlan() ? 12 : 11}">${notesFormHtml(r, { error: state.notesError })}</td></tr>` : ''}`).join('');
     return `<section class="card"><h2>Activities (${state.runs.length})</h2>
-      <div class="scroll"><table class="list"><thead><tr><th>Date</th><th>km</th><th>Time</th><th>Pace</th><th>HR</th><th>Climb m</th><th>Terrain</th>${getPlan() ? '<th>Planned workout</th>' : ''}<th></th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+      <div class="scroll"><table class="list"><thead><tr><th>Date</th><th>km</th><th>Time</th><th>Pace</th><th>HR</th><th>Climb m</th><th>Terrain</th>${getPlan() ? '<th>Planned workout</th>' : ''}<th>How it felt</th><th></th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
   }
 
   // Editor for typed climbing: one row per km split, as treadmill incline (%) or metres.
@@ -308,6 +311,7 @@ export function mountHistory(el, { storage, getSettings, today, tzOffsetMin = nu
 
   el.addEventListener('change', async (e) => {
     const t = e.target;
+    if (t.closest?.('form.run-notes')) return;
     if (t.id === 'hist-files' && t.files?.length) return importFiles([...t.files]);
     if (t.dataset.opt === 'acceptOther') { state.acceptOther = t.checked; return; }
     if (t.dataset.match !== undefined) {
@@ -363,9 +367,23 @@ export function mountHistory(el, { storage, getSettings, today, tzOffsetMin = nu
     if (out) out.textContent = climbTotalText();
   });
 
+  el.addEventListener('submit', async (e) => {
+    const form = e.target.closest?.('form.run-notes');
+    if (!form) return;
+    e.preventDefault();
+    const r = readNotesForm(form);
+    if (r.error) { state.notesError = r.error; return render(); }
+    await storage.updateRun(r.id, r.value);
+    state.notesFor = null; state.notesError = null;
+    await reload(); render(); onMatchChange();
+    el.querySelector(`[data-notes="${r.id}"]`)?.focus();
+  });
+
   el.addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-del],[data-act],[data-climb],[data-climb-do],[data-skip-add],[data-skip-all]');
+    const b = e.target.closest('[data-del],[data-act],[data-climb],[data-climb-do],[data-skip-add],[data-skip-all],[data-notes],[data-notes-cancel]');
     if (!b) return;
+    if (b.dataset.notes) { state.notesFor = Number(b.dataset.notes); state.notesError = null; render(); el.querySelector('form.run-notes select')?.focus(); return; }
+    if (b.dataset.notesCancel != null) { const id = state.notesFor; state.notesFor = null; render(); el.querySelector(`[data-notes="${id}"]`)?.focus(); return; }
     if (b.dataset.skipAdd != null) { const r = state.results[Number(b.dataset.skipAdd)]; return r?.file ? importFiles([r.file], { acceptOther: true, replace: true }) : undefined; }
     if (b.dataset.skipAll != null) { const fs = state.results.filter((r) => r.kind === 'skip' && r.file).map((r) => r.file); return fs.length ? importFiles(fs, { acceptOther: true, replace: true }) : undefined; }
     if (b.dataset.climb) return openClimb(Number(b.dataset.climb));

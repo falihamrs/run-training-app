@@ -3,7 +3,9 @@ import { generatePlan } from '../core/plan/generate.js';
 import { planCsv, stepLines, weekText, workoutText } from '../core/export.js';
 import { resolveTargets } from '../core/targets.js';
 import { WEEKDAYS, addDays, diffDays, nextMonday } from '../core/dates.js';
-import { compareRun, planAdvice, regenerateFrom, runsByWorkout, runsToUnlink, weekProgress, workoutStatus } from '../core/tracking.js';
+import { compareRun, compliance, planAdvice, regenerateFrom, runsByWorkout, runsToUnlink, weekProgress, workoutStatus } from '../core/tracking.js';
+import { hasNotes, notesText } from '../core/runNotes.js';
+import { notesFormHtml, readNotesForm } from './runNotesForm.js';
 import { formatDuration } from '../core/units.js';
 import { canInsertTest, climbTrend, goalAdvice, insertTest, nextWorkoutDate, suggestThresholdUpdate, testResultFromRun } from '../core/suggest.js';
 import { earliestThreshold, thresholdForDate } from '../core/thresholds.js';
@@ -39,7 +41,7 @@ async function copyText(text) {
 }
 
 export function mountPlan(el, { storage, today, getSettings, getHistory, goto, onUseThreshold = () => {}, isSettingsDirty = () => false, getBackupInfo = async () => null, applySettings = null }) {
-  const state = { plan: null, messages: [], loaded: false, notice: null, confirmRegen: false, confirmNew: false, open: new Set(), runs: [], suggestState: {}, backup: null, editing: null, editMsg: null, ai: null, pick: null, notesOpen: false, fileRange: 'all', expFrom: '', expTo: '', adjustOpen: false, adj: { from: '', to: '', mode: 'pause', date: '', km: '', gain: '', name: '', min: '' } };
+  const state = { plan: null, messages: [], loaded: false, notice: null, confirmRegen: false, confirmNew: false, open: new Set(), runs: [], suggestState: {}, backup: null, editing: null, editMsg: null, ai: null, pick: null, notesOpen: false, fileRange: 'all', expFrom: '', expTo: '', adjustOpen: false, notesFor: null, notesError: null, adj: { from: '', to: '', mode: 'pause', date: '', km: '', gain: '', name: '', min: '' } };
 
   const ctx = () => {
     const s = getSettings();
@@ -254,11 +256,21 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     return `<ol class="steps">${lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ol>`;
   }
 
+  const CMP_WORD = { green: 'on plan', yellow: 'a little off', orange: 'well off', red: 'missed' };
+  const cmpOf = (w, run) => compliance(w, run, today, state.plan.mode);
+  const cmpTag = (c) => (c.level ? `<span class="cmp cmp-${c.level}" title="${esc(c.label)}">${CMP_WORD[c.level]}</span>` : '');
+
+  function feltHtml(run) {
+    if (state.notesFor === run.id) return notesFormHtml(run, { error: state.notesError });
+    return `<p class="small felt">${hasNotes(run) ? `How it felt: ${esc(notesText(run))} ` : ''}<button type="button" class="link" data-notes="${run.id}">${hasNotes(run) ? 'Edit' : 'How did it feel?'}</button></p>`;
+  }
+
   function workoutHtml(w, week) {
     const byWorkout = runsByWorkout(state.runs);
     const run = byWorkout.get(w.id) ?? null;
     const status = w.code === 'RACE' && !run && w.date >= today ? 'upcoming' : workoutStatus(w, run, today);
-    const statusTag = { done: '<span class="tag">done</span>', missed: '<span class="tag coros">missed</span>', today: '<span class="tag">today</span>' }[status] ?? '';
+    const c = cmpOf(w, run);
+    const statusTag = c.level ? cmpTag(c) : { done: '<span class="tag">done</span>', today: '<span class="tag">today</span>' }[status] ?? '';
     const cmp = run ? compareRun(w, run) : null;
     const actual = run ? `<p class="small ok">Done: ${run.distanceKm.toFixed(1)} km in ${Math.round(run.movingSec / 60)} min${run.gainM ? `, ${Math.round(run.gainM)} m climbing` : ''}${cmp.avgHr ? `, average HR ${cmp.avgHr}` : ''} (${cmp.minDiff >= 0 ? '+' : ''}${cmp.minDiff} min vs plan${cmp.vertDiff != null ? `, ${cmp.vertDiff >= 0 ? '+' : ''}${cmp.vertDiff} m` : ''}).${run.prescribedSnapshot?.thresholdEffectiveFrom ? ` Prescribed with the thresholds from ${esc(run.prescribedSnapshot.thresholdEffectiveFrom)}.` : ''}</p>` : '';
     const climb = w.plannedVertM ? ` · ${w.plannedVertM} m` : '';
@@ -274,7 +286,7 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
         ${w.edited ? '<span class="tag">edited</span>' : ''}</header>
       ${state.editing === w.id ? editFormHtml(w, week) : ''}
       ${state.editMsg?.id === w.id ? `<p class="notice ${state.editMsg.kind} small" role="status">${esc(state.editMsg.text)}</p>` : ''}
-      ${body}${actual}</article>`;
+      ${body}${actual}${run ? feltHtml(run) : ''}</article>`;
   }
 
   // ---------- AI feedback ----------
@@ -451,10 +463,13 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     const cells = DAYS.map((d, i) => {
       const date = addDays(week.start, i);
       const open = !week.locked && date >= today && date < state.plan.raceDate;
+      const byWorkout = runsByWorkout(state.runs);
       const items = week.workouts.filter((w) => w.date === date).map((w) => {
-        const label = w.role === 'S' || w.role === 'RACE' ? esc(w.code) : `${esc(w.code)}<span class="min"> ${w.plannedMin}′</span>`;
-        const cls = `item role-${esc(w.role)}${state.pick === w.id ? ' picked' : ''}`;
-        if (!editable(w)) return `<span class="${cls} fixed" title="${esc(w.name)}">${label}</span>`;
+        const c = cmpOf(w, byWorkout.get(w.id) ?? null);
+        const mark = c.level ? ` <span class="cmp-dot cmp-${c.level}" aria-hidden="true"></span>` : '';
+        const label = (w.role === 'S' || w.role === 'RACE' ? esc(w.code) : `${esc(w.code)}<span class="min"> ${w.plannedMin}′</span>`) + mark;
+        const cls = `item role-${esc(w.role)}${state.pick === w.id ? ' picked' : ''}${c.level ? ` has-cmp cmp-bg-${c.level}` : ''}`;
+        if (!editable(w)) return `<span class="${cls} fixed" title="${esc(w.name)}${c.level ? ` · ${esc(c.label)}` : ''}">${label}</span>`;
         const aria = `${w.name} on ${d}, ${w.plannedMin} minutes. ${state.pick === w.id ? 'Picked up. Press another day to move it there, or a session to swap.' : 'Press to pick it up, then press another day or session.'}`;
         return `<button type="button" class="${cls}" draggable="true" data-pick="${esc(w.id)}" aria-pressed="${state.pick === w.id}" aria-label="${esc(aria)}" title="${esc(w.name)}">${label}</button>`;
       }).join('');
@@ -539,7 +554,8 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
       return ws.map((w) => {
         const run = byWorkout.get(w.id) ?? null;
         const st = w.code === 'RACE' && !run && w.date >= today ? 'upcoming' : workoutStatus(w, run, today);
-        const tag = { done: '<span class="tag">done</span>', missed: '<span class="tag coros">missed</span>', today: '<span class="tag">today</span>' }[st] ?? '';
+        const c = cmpOf(w, run);
+        const tag = c.level ? cmpTag(c) : { done: '<span class="tag">done</span>', today: '<span class="tag">today</span>' }[st] ?? '';
         const plan = `${w.plannedMin} min${w.plannedVertM ? ` · ${w.plannedVertM} m` : ''}`;
         const act = run ? `<span class="small ok">${run.distanceKm.toFixed(1)} km, ${Math.round(run.movingSec / 60)} min${run.gainM ? `, ${Math.round(run.gainM)} m` : ''}</span>` : '';
         return `<li class="tw-row${w.date === today ? ' today' : ''}${st === 'missed' ? ' missed' : ''}"><span class="tw-day">${label}</span> <span class="code">${esc(w.code)}</span> ${esc(w.name)} <span class="muted small">${plan}</span> ${tag} ${act}</li>`;
@@ -632,7 +648,7 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
   }
 
   function render() {
-    el.innerHTML = `${bannersHtml()}<div class="plan-cols"><aside class="plan-side">${state.plan ? thisWeekHtml() + readinessHtml() : ''}</aside><div class="plan-main">${headerCard()}${state.plan ? overviewHtml() : ''}${state.plan ? aiFeedbackHtml() : ''}${state.plan ? suggestionsHtml() : ''}${state.plan ? '<p class="muted small weeks-hint">Drag a session to another day to move it (also into the week before or after), or onto another session of its week to swap. Without a mouse: press a session, then the day.</p>' + state.plan.weeks.map(weekHtml).join('') : ''}</div></div>`;
+    el.innerHTML = `${bannersHtml()}<div class="plan-cols"><aside class="plan-side">${state.plan ? thisWeekHtml() + readinessHtml() : ''}</aside><div class="plan-main">${headerCard()}${state.plan ? overviewHtml() : ''}${state.plan ? aiFeedbackHtml() : ''}${state.plan ? suggestionsHtml() : ''}${state.plan ? '<p class="muted small weeks-hint">Drag a session to another day to move it (also into the week before or after), or onto another session of its week to swap. Without a mouse: press a session, then the day. Done sessions are marked <span class="cmp cmp-green">on plan</span> (within 20%), <span class="cmp cmp-yellow">a little off</span> (50–150%), <span class="cmp cmp-orange">well off</span> or <span class="cmp cmp-red">missed</span>, by time on trail plans and distance on road plans.</p>' + state.plan.weeks.map(weekHtml).join('') : ''}</div></div>`;
     const n = state.notice;
     if (n && n.kind === 'ok' && !n.timer) {
       n.timer = setTimeout(() => {
@@ -840,9 +856,23 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
   el.addEventListener('change', onAdj);
   el.addEventListener('toggle', (e) => { if (e.target.matches?.('details[data-adjust]')) state.adjustOpen = e.target.open; }, true);
 
+  el.addEventListener('submit', async (e) => {
+    const form = e.target.closest?.('form.run-notes');
+    if (!form) return;
+    e.preventDefault();
+    const r = readNotesForm(form);
+    if (r.error) { state.notesError = r.error; keepOpen(); return render(); }
+    await storage.updateRun(r.id, r.value);
+    state.notesFor = null; state.notesError = null;
+    await refreshRuns(); keepOpen(); render();
+    el.querySelector(`[data-notes="${r.id}"]`)?.focus();
+  });
+
   el.addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-act],[data-copy-workout],[data-copy-week],[data-go],[data-sg],[data-test],[data-edit],[data-edit-do],[data-scale-do],[data-ai-threshold]');
+    const b = e.target.closest('[data-act],[data-copy-workout],[data-copy-week],[data-go],[data-sg],[data-test],[data-edit],[data-edit-do],[data-scale-do],[data-ai-threshold],[data-notes],[data-notes-cancel]');
     if (!b) return;
+    if (b.dataset.notes) { state.notesFor = Number(b.dataset.notes); state.notesError = null; keepOpen(); render(); el.querySelector('form.run-notes select')?.focus(); return; }
+    if (b.dataset.notesCancel != null) { const id = state.notesFor; state.notesFor = null; keepOpen(); render(); el.querySelector(`[data-notes="${id}"]`)?.focus(); return; }
     if (b.dataset.aiThreshold != null) {
       const t = state.ai.items[Number(b.dataset.aiThreshold)].threshold;
       return onUseThreshold({ lthr: t.lthr, paceSecPerKm: t.paceSecPerKm, effectiveFrom: t.effectiveFrom, source: 'ai' });

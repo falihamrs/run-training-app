@@ -207,6 +207,17 @@ easy runs, and strength the day before and after is dropped. You are warned when
 its target or is a down or taper week. Both are ordinary edits: Undo reverses them and regenerating
 replaces them. They are added by hand only; an AI answer cannot add them.
 
+**How it felt.** Every run can carry an effort score (0 to 10), a feeling (Very weak to Strong) and a
+comment of up to 500 characters: "add" in the "How it felt" column on History, or "How did it feel?" under
+a done workout on the Plan page. The notes are stored with the run, included in backups, shown in the
+AI report under that run, and added to the Planned vs actual CSV (`rpe`, `feel`, `note`).
+
+**Done vs planned.** A done workout is marked *on plan* (within 20% of the plan), *a little off* (50–79%
+or 121–150%), *well off* (beyond that) or *missed* (a past workout with no matched run), by time on trail
+plans and by distance on road plans (time when no distance is planned). The marks appear as a coloured
+label on the workout, a dot and tint in the day strip, and in the This week card; the CSV has a
+`compliance` column. Strength sessions, the race and upcoming workouts get no mark.
+
 **Calendar.** "Calendar (.ics)" in the Files row downloads one all-day event per workout (title with length
 and climbing, the steps in the description) for the chosen range. Import it into Google Calendar, Apple
 Calendar or Outlook. It is a one-time copy: after you edit or regenerate the plan, export again, ideally into
