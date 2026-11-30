@@ -141,6 +141,7 @@ function ruleProblems(plan, week, w, before, { moved = false, oldMin = null } = 
  *   { op: 'easy', workout, minutes? }             becomes an easy run (default: same length, at most 45 min)
  *   { op: 'rest', workout }                       removed: a rest day
  *   { op: 'scaleWeek', week, factor }             every changeable workout in the week, 0.5 to 1.1
+ *   { op: 'align', workout, date }                  move a (done) workout to the day it was really run (by hand only)
  *   { op: 'away', from, to, mode: 'pause'|'easier' }  time away or not feeling 100% (by hand only)
  *   { op: 'tuneUp', date, distanceKm, gainM?, name?, minutes? }  a tune-up (B) race with a mini taper (by hand only)
  * @returns {{ ok:boolean, plan?:object, error?:string, warnings:string[], summary?:string }}
@@ -151,6 +152,7 @@ export function applyChange(planIn, change, { today, source = 'manual', runs = [
   const op = change?.op;
   if (op === 'scaleWeek') return scaleWeek(plan, change, { today, source, runs, at });
   if (op === 'swap') return swapWorkouts(plan, change, { today, source, runs, at });
+  if (op === 'align') return alignToRun(plan, change, { today, source, runs, at });
   if (op === 'away') return timeAway(plan, change, { today, source, runs, at });
   if (op === 'tuneUp') return addTuneUp(plan, change, { today, source, runs, at });
   if (!['move', 'duration', 'easy', 'rest'].includes(op)) return fail(`Unknown change "${op}".`);
@@ -373,6 +375,55 @@ function timeAway(plan, change, { today, source, runs, at }) {
   return { ok: true, plan, warnings, summary };
 }
 
+/**
+ * Moves a workout to the day it was actually run, also when it is in the past or already matched: the plan
+ * then shows what really happened. A same-kind session that was planned on that day and has no run takes the
+ * old day (a swap, as when two sessions were swapped on the watch). Within 7 days, by hand only.
+ * Returns idMap { oldId: newId } so the caller can update the runs matched to these workouts.
+ */
+function alignToRun(plan, change, { today, source, runs = [], at }) {
+  const fail = (error) => ({ ok: false, error, warnings: [] });
+  if (source === 'ai') return fail('Moving a session to the day it was run is done by hand.');
+  const f = find(plan, String(change.workout ?? ''));
+  if (!f) return fail(`There is no workout "${change.workout}" in this plan.`);
+  const { week: fromWeek, w: a } = f;
+  const date = change.date;
+  if (a.role === 'RACE') return fail('The race cannot be moved here. Change the race in Settings.');
+  if (!ISO.test(date ?? '')) return fail('Give the day the session was run.');
+  if (date === a.date) return fail('The session is already on that day.');
+  if (Math.abs(diffDays(a.date, date)) > 7) return fail('The run is more than a week away from the planned day.');
+  if (date >= plan.raceDate) return fail('That day is on or after the race.');
+  const toWeek = plan.weeks.find((x) => date >= x.start && date <= addDays(x.start, 6));
+  if (!toWeek) return fail('That day is outside the plan.');
+  for (const wk of [fromWeek, toWeek]) if (wk.locked) return fail(`Week ${wk.n} is locked because it was already trained when the plan was regenerated.`);
+  const matched = new Set(runs.map((r) => r.matchedWorkoutId).filter(Boolean));
+  const day = WEEKDAYS[(diffDays(toWeek.start, date) + 7) % 7];
+  const idFor = (w, wk, d) => `w${wk.n}-${d}${isRun(w) ? (w.code === 'SHK' ? '-SHK' : '') : '-S'}`;
+  const newA = idFor(a, toWeek, day);
+  const b = toWeek.workouts.find((x) => x !== a && x.date === date && isRun(x) === isRun(a) && x.role !== 'RACE' && !matched.has(x.id));
+  const newB = b ? idFor(b, fromWeek, a.weekday) : null;
+  const clash = plan.weeks.some((x) => x.workouts.some((y) => y !== a && y !== b && (y.id === newA || (newB && y.id === newB))));
+  if (clash) return fail(`${day} ${date} already has a session with a run matched to it. Unmatch one of them first.`);
+  const before = { plannedMin: toWeek.plannedMin, plannedKm: toWeek.plannedKm };
+  const dayTerrain = plan.settingsSnapshot?.dayTerrain ?? {};
+  const idMap = { [a.id]: newA };
+  const label = `${a.weekday} ${a.name}`;
+  const [oldDate, oldDay] = [a.date, a.weekday];
+  const place = (w, wk, d, dt, id) => {
+    const from = plan.weeks.find((x) => x.workouts.includes(w));
+    if (from !== wk) { from.workouts = from.workouts.filter((x) => x !== w); wk.workouts.push(w); }
+    Object.assign(w, { date: dt, weekday: d, id, terrain: isRun(w) ? dayTerrain[d] ?? w.terrain : w.terrain, edited: true, ...('week' in w ? { week: wk.n } : {}) });
+  };
+  if (b) { idMap[b.id] = newB; place(b, fromWeek, oldDay, oldDate, newB); }
+  place(a, toWeek, day, date, newA);
+  for (const wk of new Set([fromWeek, toWeek])) { sortWeek(wk); retotal(plan, wk); }
+  const problems = [...new Set([a, b].filter(Boolean).flatMap((w) => ruleProblems(plan, plan.weeks.find((x) => x.workouts.includes(w)), w, before, { moved: true })))];
+  const summary = b ? `${label} moved to ${day} ${date}, where it was run; ${b.name} moved to ${oldDay} ${oldDate}` : `${label} moved to ${day} ${date}, where it was run`;
+  log(plan, { source, change, summary, at, warnings: problems });
+  plan.edits[plan.edits.length - 1].idMap = idMap;
+  return { ok: true, plan, warnings: problems, summary, idMap };
+}
+
 /** Estimated minutes for a tune-up race, from the main race estimate. */
 export function tuneUpMinutes(plan, distanceKm, gainM = 0) {
   const r = plan.race ?? {};
@@ -487,4 +538,19 @@ export function editsLostByRegen(plan, from) {
   return plan.weeks.filter((w) => rebuilt.has(w.n)).flatMap((w) => w.workouts).filter((w) => w.edited).length
     + (plan.edits ?? []).filter((e) => e.change?.op === 'rest' && rebuilt.has(Number(String(e.change.workout).match(/^w(\d+)-/)?.[1]))).length
     + (plan.edits ?? []).filter((e) => e.change?.op === 'away' && (e.weeks ?? []).some((n) => rebuilt.has(n))).length;
+}
+
+/**
+ * Run matches to rewrite after workouts changed id: for each run matched to a key of idMap, its new
+ * workout id. With `reverse`, maps back (used after undoing such an edit).
+ */
+export function matchUpdates(runs, idMap, { reverse = false } = {}) {
+  const map = reverse ? Object.fromEntries(Object.entries(idMap).map(([k, v]) => [v, k])) : idMap;
+  return runs.filter((r) => r.matchedWorkoutId && map[r.matchedWorkoutId] && map[r.matchedWorkoutId] !== r.matchedWorkoutId)
+    .map((r) => ({ id: r.id, matchedWorkoutId: map[r.matchedWorkoutId] }));
+}
+
+/** The id maps of the edits an undo takes away, newest first. */
+export function undoneIdMaps(planBefore, planAfter) {
+  return (planBefore.edits ?? []).slice((planAfter.edits ?? []).length).filter((e) => e.idMap).map((e) => e.idMap).reverse();
 }

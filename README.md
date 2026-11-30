@@ -207,6 +207,17 @@ easy runs, and strength the day before and after is dropped. You are warned when
 its target or is a down or taper week. Both are ordinary edits: Undo reverses them and regenerating
 replaces them. They are added by hand only; an AI answer cannot add them.
 
+**Sessions run on another day.** A TCX file does not say which planned workout it was, so a run is
+matched by date when you import it: a planned run within 1 day that has no run yet (nearest day first, then
+the closest planned duration). The match dropdown on History lists every session of the run's plan week plus
+3 days either side, so a session you moved on the watch can still be picked. When a run is matched to a
+session planned on another day, History and the Plan page offer "move it to <day> in the plan": the session
+moves to the day it was run, also when that day is past, and a session of the same kind still unmatched on
+that day takes the old day (as when two sessions were swapped on the watch). Within 7 days, by hand only;
+the week's rules show as warnings, and Undo puts both back with the run still matched. Moving the session
+in the app before you run it, as well as on the watch, avoids a wrong automatic match (same-day sessions
+win, so a swap on the watch alone matches each run to the other session).
+
 **How it felt.** Every run can carry an effort score (0 to 10), a feeling (Very weak to Strong) and a
 comment of up to 500 characters: "add" in the "How it felt" column on History, or "How did it feel?" under
 a done workout on the Plan page. The notes are stored with the run, included in backups, shown in the

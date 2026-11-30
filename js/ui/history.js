@@ -5,7 +5,7 @@ import { analyzeHistory, weeklyTrend } from '../core/history.js';
 import { formatDuration, formatPace, parsePace } from '../core/units.js';
 import { prescribedSnapshot } from '../core/targets.js';
 import { runsByWorkout, suggestMatch } from '../core/tracking.js';
-import { activityTzOffsetMin, diffDays } from '../core/dates.js';
+import { activityTzOffsetMin, addDays, diffDays } from '../core/dates.js';
 import { MAX_INCLINE_PCT, MAX_SPLIT_GAIN_M, clearManualClimbPatch, convertValues, defaultBasis, lapSplits, manualClimbPatch, splitGains, splitsFor, validateSplitValues } from '../core/splits.js';
 import { esc, fmtDate } from './util.js';
 import { notesBadge, notesText } from '../core/runNotes.js';
@@ -14,8 +14,8 @@ import { notesFormHtml, readNotesForm } from './runNotesForm.js';
 const fmtKm = (v) => (v == null ? '–' : v.toFixed(1));
 const CONF = { high: 'High', medium: 'Medium', low: 'Low' };
 
-export function mountHistory(el, { storage, getSettings, today, tzOffsetMin = null, onUseThreshold, getPlan = () => null, getContext = () => null, onMatchChange = () => {} }) {
-  const state = { runs: [], selfReport: null, results: [], busy: false, acceptOther: false, error: null, climb: null, notesFor: null, notesError: null };
+export function mountHistory(el, { storage, getSettings, today, tzOffsetMin = null, onUseThreshold, getPlan = () => null, getContext = () => null, onMatchChange = () => {}, onAlign = null }) {
+  const state = { runs: [], selfReport: null, results: [], busy: false, acceptOther: false, error: null, climb: null, notesFor: null, notesError: null, alignMsg: null };
 
   async function reload() {
     if (!storage) return;
@@ -31,9 +31,14 @@ export function mountHistory(el, { storage, getSettings, today, tzOffsetMin = nu
     const plan = getPlan();
     if (!plan) return '';
     const used = new Map([...runsByWorkout(state.runs)].map(([k, v]) => [k, v.id]));
-    const opts = plan.weeks.flatMap((w) => w.workouts).filter((w) => w.role !== 'S' && Math.abs(diffDays(w.date, r.date)) <= 3)
+    // the run's plan week, plus 3 days either side (a session moved on the watch can land in the next week)
+    const runWeek = plan.weeks.find((w) => r.date >= w.start && r.date <= addDays(w.start, 6));
+    const opts = plan.weeks.flatMap((w) => w.workouts).filter((w) => w.role !== 'S' && (runWeek?.workouts.includes(w) || Math.abs(diffDays(w.date, r.date)) <= 3))
       .map((w) => `<option value="${esc(w.id)}" ${r.matchedWorkoutId === w.id ? 'selected' : ''}>${esc(w.date.slice(5))} ${esc(w.code)}${used.has(w.id) && used.get(w.id) !== r.id ? ' (taken)' : ''}</option>`).join('');
-    return `<select data-match="${r.id}" aria-label="Planned workout"><option value="">not matched</option>${opts}</select>`;
+    const w = r.matchedWorkoutId ? plan.weeks.flatMap((x) => x.workouts).find((x) => x.id === r.matchedWorkoutId) : null;
+    const offer = w && w.date !== r.date && onAlign ? `<br><span class="small muted">planned ${esc(fmtDate(w.date, 'day'))}</span> <button type="button" class="link small" data-align-run="${r.id}">move it to ${esc(fmtDate(r.date, 'day'))} in the plan</button>` : '';
+    const msg = state.alignMsg?.runId === r.id ? `<br><span class="small ${state.alignMsg.kind === 'error' ? 'bad-text' : state.alignMsg.kind === 'warn' ? '' : 'ok'}" role="status">${esc(state.alignMsg.text)}</span>` : '';
+    return `<select data-match="${r.id}" aria-label="Planned workout"><option value="">not matched</option>${opts}</select>${offer}${msg}`;
   }
 
   function summary(opts = {}) {
@@ -311,6 +316,7 @@ export function mountHistory(el, { storage, getSettings, today, tzOffsetMin = nu
 
   el.addEventListener('change', async (e) => {
     const t = e.target;
+    if (t.dataset.match != null) state.alignMsg = null;
     if (t.closest?.('form.run-notes')) return;
     if (t.id === 'hist-files' && t.files?.length) return importFiles([...t.files]);
     if (t.dataset.opt === 'acceptOther') { state.acceptOther = t.checked; return; }
@@ -380,8 +386,17 @@ export function mountHistory(el, { storage, getSettings, today, tzOffsetMin = nu
   });
 
   el.addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-del],[data-act],[data-climb],[data-climb-do],[data-skip-add],[data-skip-all],[data-notes],[data-notes-cancel]');
+    const b = e.target.closest('[data-del],[data-act],[data-climb],[data-climb-do],[data-skip-add],[data-skip-all],[data-notes],[data-notes-cancel],[data-align-run]');
     if (!b) return;
+    if (b.dataset.alignRun) {
+      const id = Number(b.dataset.alignRun);
+      const run = state.runs.find((x) => x.id === id);
+      const res = await onAlign(run.matchedWorkoutId);
+      state.alignMsg = { runId: id, kind: res.ok ? (res.warn ? 'warn' : 'ok') : 'error', text: res.text };
+      await reload(); render(); onMatchChange();
+      el.querySelector(`[data-match="${id}"]`)?.focus();
+      return;
+    }
     if (b.dataset.notes) { state.notesFor = Number(b.dataset.notes); state.notesError = null; render(); el.querySelector('form.run-notes select')?.focus(); return; }
     if (b.dataset.notesCancel != null) { const id = state.notesFor; state.notesFor = null; render(); el.querySelector(`[data-notes="${id}"]`)?.focus(); return; }
     if (b.dataset.skipAdd != null) { const r = state.results[Number(b.dataset.skipAdd)]; return r?.file ? importFiles([r.file], { acceptOther: true, replace: true }) : undefined; }

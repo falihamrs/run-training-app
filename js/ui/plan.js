@@ -14,7 +14,7 @@ import { actualCsv, resolveRange } from '../core/exportRange.js';
 import { clipWeeks, rangeLabel } from '../core/rangeUtil.js';
 import { planIcs } from '../core/calendar.js';
 import { readiness } from '../core/readiness.js';
-import { AWAY_MAX_DAYS, applyChanges, canUndo, editsLostByRegen, lockReason, tuneUpMinutes, undoLast } from '../core/edits.js';
+import { AWAY_MAX_DAYS, applyChanges, canUndo, editsLostByRegen, lockReason, matchUpdates, tuneUpMinutes, undoLast, undoneIdMaps } from '../core/edits.js';
 import { applyPlanItems, parseChangeBlock, previewChanges, settingsWith } from '../core/aiChanges.js';
 import { esc, fmtDate } from './util.js';
 
@@ -286,7 +286,7 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
         ${w.edited ? '<span class="tag">edited</span>' : ''}</header>
       ${state.editing === w.id ? editFormHtml(w, week) : ''}
       ${state.editMsg?.id === w.id ? `<p class="notice ${state.editMsg.kind} small" role="status">${esc(state.editMsg.text)}</p>` : ''}
-      ${body}${actual}${run ? feltHtml(run) : ''}</article>`;
+      ${body}${actual}${run && run.date !== w.date ? `<p class="small align-offer">Run on ${esc(fmtDate(run.date, 'day'))}, not on the planned day. <button type="button" class="link" data-align="${esc(w.id)}">Move this session to ${esc(fmtDate(run.date, 'day'))} in the plan</button></p>` : ''}${run ? feltHtml(run) : ''}</article>`;
   }
 
   // ---------- AI feedback ----------
@@ -869,8 +869,17 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
   });
 
   el.addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-act],[data-copy-workout],[data-copy-week],[data-go],[data-sg],[data-test],[data-edit],[data-edit-do],[data-scale-do],[data-ai-threshold],[data-notes],[data-notes-cancel]');
+    const b = e.target.closest('[data-act],[data-copy-workout],[data-copy-week],[data-go],[data-sg],[data-test],[data-edit],[data-edit-do],[data-scale-do],[data-ai-threshold],[data-notes],[data-notes-cancel],[data-align]');
     if (!b) return;
+    if (b.dataset.align) {
+      const res = await alignToRun(b.dataset.align);
+      const wk = state.plan.weeks.find((x) => x.workouts.some((w) => w.id === (res.workoutId ?? b.dataset.align)));
+      if (wk) state.open.add(wk.n);
+      keepOpen();
+      state.editMsg = { id: res.ok ? res.workoutId : b.dataset.align, kind: res.ok ? (res.warn ? 'warn' : 'ok') : 'error', text: res.text };
+      render();
+      return;
+    }
     if (b.dataset.notes) { state.notesFor = Number(b.dataset.notes); state.notesError = null; keepOpen(); render(); el.querySelector('form.run-notes select')?.focus(); return; }
     if (b.dataset.notesCancel != null) { const id = state.notesFor; state.notesFor = null; keepOpen(); render(); el.querySelector(`[data-notes="${id}"]`)?.focus(); return; }
     if (b.dataset.aiThreshold != null) {
@@ -989,9 +998,14 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     if (act === 'ai-discard') { state.ai = null; return render(); }
     if (act === 'undo') {
       const label = state.plan.undo.at(-1).label;
+      const beforeUndo = state.plan;
       state.plan = undoLast(state.plan);
       state.editMsg = null;
-      if (storage) await storage.savePlan(state.plan);
+      if (storage) {
+        await storage.savePlan(state.plan);
+        for (const map of undoneIdMaps(beforeUndo, state.plan)) for (const u of matchUpdates(state.runs, map, { reverse: true })) await storage.updateRun(u.id, { matchedWorkoutId: u.matchedWorkoutId });
+        await refreshRuns();
+      }
       state.notice = { kind: 'ok', text: `Undone: ${label}.` };
       return render();
     }
@@ -1016,9 +1030,26 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     }
   });
 
+  /** Moves a matched workout to the day its run happened (swapping with an unmatched session there) and keeps the run matched. */
+  async function alignToRun(workoutId) {
+    await refreshRuns();
+    const run = state.runs.find((r) => r.matchedWorkoutId === workoutId);
+    if (!state.plan || !run) return { ok: false, text: 'No run is matched to this session any more.' };
+    const r = applyChanges(state.plan, [{ op: 'align', workout: workoutId, date: run.date }], { today, runs: state.runs, source: 'manual' });
+    const res = r.results[0];
+    if (!res.ok) return { ok: false, text: res.error };
+    state.plan = r.plan;
+    if (storage) {
+      await storage.savePlan(state.plan);
+      for (const u of matchUpdates(state.runs, res.idMap)) await storage.updateRun(u.id, { matchedWorkoutId: u.matchedWorkoutId });
+    }
+    await refreshRuns();
+    return { ok: true, warn: res.warnings.length > 0, text: res.warnings.length ? `Saved, but note: ${res.warnings.join(' ')}` : `Saved: ${res.summary}.`, workoutId: res.idMap[workoutId] };
+  }
+
   async function refreshRuns() { if (storage) state.runs = await storage.listRuns(); }
 
   if (storage) storage.loadPlan().then((p) => { state.plan = p; state.loaded = true; if (p) { state.messages = p.messages ?? []; render(); } }).catch(() => {});
 
-  return { refresh, getPlan: () => state.plan };
+  return { refresh, getPlan: () => state.plan, alignToRun };
 }

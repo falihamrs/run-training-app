@@ -72,6 +72,7 @@ async function start() {
       return { thresholds: st.thresholds, coros: st.corosZones, mode: pl?.mode ?? st.race.mode, goalPaceSecPerKm: pl?.goalPaceSecPerKm ?? null };
     },
     onUseThreshold: (suggestion) => { settingsUi.prefillThreshold(suggestion); show('settings'); },
+    onAlign: (workoutId) => planUi.alignToRun(workoutId),
   });
   hkUi = mountHousekeeping(hkEls, { storage, getRuns: () => historyUi.getRuns(), getPlan: () => planUi.getPlan(), reloadRuns: () => historyUi.refresh(), onChanged: () => planUi.refresh() });
   planUi = mountPlan(pageEls.plan, {
