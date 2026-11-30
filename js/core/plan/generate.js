@@ -156,6 +156,8 @@ export function generatePlan(settingsIn, history, { today, id = 'main', now = nu
         if (down) longSize = Math.round(0.8 * state.lastLoadLong);
         else {
           longSize = Math.min(share * weekMin, params.peakLongMin, state.prevLong + 20);
+          // taper: the last long run is a short reminder, not a final test (60% of the longest one)
+          if (vw.phase === 'taper' && state.prevLong > 0) longSize = Math.min(longSize, 0.6 * state.prevLong);
           longSize = Math.max(30, round5(longSize));
           state.lastLoadLong = longSize;
         }

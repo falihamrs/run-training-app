@@ -37,9 +37,12 @@ export function buildVolume(params, history, settings) {
   // taper applies to the weeks before it.
   const stub = params.earlyRace ? 1 : 0;
   const taperWeeks = Math.max(0, Math.min(params.taperWeeks, Math.max(1, W - stub - 1), W - stub));
-  const series = (R) => {
+  // k (0 < k <= 1) slows the weekly increase, so the peak volume can arrive when the peak phase starts
+  // instead of weeks earlier and then sit at the cap through the build
+  const series = (R, k = 1, kv = k) => {
     if (trail) {
-      const ramp = TRAIL_RAMP[xp];
+      const ramp = TRAIL_RAMP[xp] * k;
+      const vramp = TRAIL_RAMP[xp] * kv;
       const load = progression(R, {
         first: round025(history.baselineWeeklyHours ?? 0),
         // at least +0.25 h, or rounding to 0.25 h would hold low volumes flat forever
@@ -50,13 +53,13 @@ export function buildVolume(params, history, settings) {
       const v0 = Math.round(Math.max(history.baselineWeeklyVertM ?? 0, 100) / 10) * 10;
       const vert = progression(R, {
         first: v0,
-        grow: (v) => round50(v + Math.min(250, Math.max(ramp * v, 100))),
+        grow: (v) => round50(v + Math.min(250, Math.max(vramp * v, 100 * kv))),
         down: (v) => round50(0.8 * v),
         cap: params.peakVert,
       });
       return { load, vert, caps: [[load, params.peakHours], [vert, params.peakVert]] };
     }
-    const ramp = ROAD_RAMP[xp];
+    const ramp = ROAD_RAMP[xp] * k;
     const load = progression(R, {
       first: Math.round(history.baselineWeeklyKm ?? 0),
       grow: (k) => Math.min(k + 8, Math.max(k + 1, Math.round(k * (1 + ramp)))),
@@ -70,14 +73,33 @@ export function buildVolume(params, history, settings) {
   // A plan that is being regenerated mid-way never goes back to hold weeks.
   let hold = params.resumePhases ? 0 : Math.max(0, W - stub - MAX_RAMP_WEEKS);
   let R, phases, built;
+  // the week (1-based, within the ramp) the peak phase starts: from the phases a rebuilt plan keeps, else the split
+  const resumedPhases = params.resumePhases?.filter((p) => p !== 'taper') ?? null;
+  const peakStart = (R, phases) => {
+    if (resumedPhases) { const i = resumedPhases.indexOf('peak'); return i >= 0 ? Math.min(R, i + 1) : R; }
+    return R - phases.peak + 1;
+  };
+  const reachedBy = (b, deadline) => b.caps.every(([list, cap]) => { const i = list.findIndex((x) => x.v >= cap); return i >= 0 && i + 1 <= deadline; });
+  let deadline;
   for (;;) {
     R = Math.max(0, W - hold - taperWeeks - stub);
     phases = splitPhases(R);
     built = series(R);
-    const deadline = R - phases.peak + 1;
-    const inTime = built.caps.every(([list, cap]) => { const i = list.findIndex((x) => x.v >= cap); return i >= 0 && i + 1 <= deadline; });
-    if (inTime || hold === 0 || R === 0) break;
+    deadline = peakStart(R, phases);
+    if (reachedBy(built, deadline) || hold === 0 || R === 0) break;
     hold -= 1;
+  }
+  // gentlest ramp that still reaches every peak target by the start of the peak phase
+  // (hours or km, and climbing, each get their own pace)
+  if (R > 0 && reachedBy(built, deadline)) {
+    const ks = [];
+    for (let k = 0.3; k < 1; k = Math.round((k + 0.05) * 100) / 100) ks.push(k);
+    ks.push(1);
+    const one = (b, i) => ({ caps: [b.caps[i]] });
+    const kl = ks.find((k) => reachedBy(one(series(R, k, 1), 0), deadline)) ?? 1;
+    const kv = trail ? ks.find((k) => reachedBy(one(series(R, 1, k), 1), deadline)) ?? 1 : 1;
+    const slower = series(R, kl, kv);
+    if (reachedBy(slower, deadline)) built = slower;
   }
   const weeks = [];
   const loadSeries = built.load;
@@ -102,7 +124,7 @@ export function buildVolume(params, history, settings) {
   }
 
   // A regenerated plan keeps the phase each remaining week already had, so training does not restart from Base.
-  const resumed = params.resumePhases?.filter((p) => p !== 'taper') ?? null;
+  const resumed = resumedPhases;
   const phaseFor = (i) => (resumed ? resumed[i - 1] ?? 'peak' : i <= phases.base ? 'base' : i <= phases.base + phases.build ? 'build' : 'peak');
   for (let i = 1; i <= R; i++) {
     const s = loadSeries[i - 1];

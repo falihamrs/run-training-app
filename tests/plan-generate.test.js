@@ -394,3 +394,41 @@ test('in the taper the long run keeps its climbing share and gets no extra', () 
     assert.ok(long.plannedVertM <= Math.ceil(w.targetVertM / 2 / 10) * 10, `W${w.n}: long run ${long.plannedVertM} m of ${w.targetVertM}`);
   }
 });
+
+test('the peak volume arrives near the start of the peak phase, not weeks early in the build', async () => {
+  const { regenerateFrom } = await import('../js/core/tracking.js');
+  const { addDays } = await import('../js/core/dates.js');
+  const s = settingsFor({ mode: 'trail', distanceKm: 25, gain: 2300, runs: 5, weeks: 34, terrain: TERRAIN });
+  const firstAtPeak = (p) => {
+    const ws = p.weeks.filter((w) => w.phase !== 'taper');
+    const max = Math.max(...ws.map((w) => w.targetHours));
+    return { wk: ws.find((w) => w.targetHours === max).n, peakStart: p.weeks.find((w) => w.phase === 'peak').n, max };
+  };
+  for (const h of [2, 3]) {
+    const p = generatePlan(s, { ...hist(), baselineWeeklyHours: h, baselineWeeklyVertM: 100 }, { today: addDays(s.schedule.startDate, -3), overrideEntry: true }).plan;
+    const f = firstAtPeak(p);
+    assert.equal(f.max, p.peak.hours, 'the peak target is still reached');
+    assert.ok(f.wk <= f.peakStart, `peak volume by the peak phase (${f.wk} vs ${f.peakStart})`);
+    assert.ok(f.wk >= f.peakStart - 3, `baseline ${h} h: peak volume at week ${f.wk}, peak phase at ${f.peakStart}`);
+  }
+  // a rebuild with a bigger baseline keeps the phases and still saves the peak for the peak phase
+  const small = generatePlan(s, { ...hist(), baselineWeeklyHours: 0.75, baselineWeeklyVertM: 100 }, { today: addDays(s.schedule.startDate, -3), overrideEntry: true }).plan;
+  const rg = regenerateFrom(small, s, { ...hist(), baselineWeeklyHours: 2, baselineWeeklyVertM: 100 }, { today: addDays(small.startDate, 10) });
+  const f = firstAtPeak(rg.plan);
+  assert.ok(f.wk >= f.peakStart - 3 && f.wk <= f.peakStart, `rebuilt: peak volume at week ${f.wk}, peak phase at ${f.peakStart}`);
+  // weekly increases never exceed the experience ramp
+  for (let i = 1; i < rg.plan.weeks.length; i++) {
+    const [a, b] = [rg.plan.weeks[i - 1], rg.plan.weeks[i]];
+    if (b.kind === 'load' && a.kind === 'load' && a.n >= 3) assert.ok(b.targetHours <= Math.max(a.targetHours + 0.25, a.targetHours * 1.15) + 1e-9, `week ${b.n}`);
+  }
+});
+
+test('the taper long run is at most 60% of the longest long run', () => {
+  const s = settingsFor({ mode: 'trail', distanceKm: 25, gain: 2300, runs: 5, weeks: 20, terrain: TERRAIN });
+  const p = generatePlan(s, { ...hist(), baselineWeeklyHours: 3, baselineWeeklyVertM: 300 }, { today: '2026-12-28', overrideEntry: true }).plan;
+  const longs = p.weeks.flatMap((w) => w.workouts.filter((x) => x.role === 'L').map((x) => ({ phase: w.phase, min: x.plannedMin })));
+  const longest = Math.max(...longs.filter((x) => x.phase !== 'taper').map((x) => x.min));
+  const taper = longs.filter((x) => x.phase === 'taper');
+  assert.ok(taper.length >= 1);
+  for (const t of taper) assert.ok(t.min <= Math.max(30, Math.round((0.6 * longest) / 5) * 5), `${t.min} vs ${longest}`);
+});

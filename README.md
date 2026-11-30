@@ -108,6 +108,8 @@ privacy, see its README). Set `TCX_DIR` to run the export-based checks on your o
 
 - Weeks before the first uploaded run count as "no data", not as a break. With fewer than four full weeks of history the baseline is the average of the weeks there are.
 - Plans longer than 24 weeks hold the starting volume only for weeks the ramp does not need: the build must still reach its peak targets by the start of the peak phase.
+- The weekly increase is the gentlest one that still reaches the peak targets by the start of the peak phase (hours or km and climbing each get their own pace, never faster than the experience ramp). So a higher starting volume, or a plan rebuilt from more recent running, reaches its peak volume in the last weeks of the build instead of months early and then sitting at the cap. Steps of at least 0.25 h or 1 km can still bring the peak 2–3 weeks before the peak phase.
+- In the taper, the long run is at most 60% of the longest long run of the plan.
 - A race on a Monday or Tuesday leaves its own week empty, so the taper moves one week earlier and the week before is laid out like a race week.
 - Weekly volume always grows by at least 0.25 h (trail) or 1 km (road) per loading week, so low starting volumes do not stall on rounding.
 - Easy runs are never longer than the long run, quality sessions shrink to fit small weeks, and runs are dropped (down to two) when a week is too small for the chosen number.
