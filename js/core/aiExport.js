@@ -10,6 +10,8 @@ import { earliestThreshold, sortThresholds, thresholdForDate } from './threshold
 import { formatDuration, formatPace } from './units.js';
 import { formatHrRange, formatPaceRange, resolveZones } from './zones.js';
 import { changeFormatText } from './aiChanges.js';
+import { compliance } from './tracking.js';
+import { readiness } from './readiness.js';
 
 const PHASE = { base: 'Base', build: 'Build', peak: 'Peak', taper: 'Taper' };
 const r1 = (v) => Math.round(v * 10) / 10;
@@ -74,7 +76,13 @@ function workoutBlock(w, ctx, run, today, seen = new Set()) {
     steps = seen.has(list) ? 'Same routine as above.' : list;
     seen.add(list);
   } else steps = stepLines(resolveTargets(w, ctx).steps, { trail }).join('; ');
+  if (w.code === 'BR') {
+    const work = w.steps.find((x) => x.kind === 'work');
+    steps = `A tune-up race, not a training session: ${w.plannedKm} km${w.plannedVertM ? ` with ${w.plannedVertM} m of climbing` : ''}, expected about ${mins(work?.durationMin ?? w.plannedMin)} after a 12 min warm-up. Raced hard or run as a controlled rehearsal; the days around it were eased`;
+  }
   const out = [head, `  - Planned: ${plan}. ${steps}`];
+  // notes the app or I added when changing the session (eased, tune-up), so the AI knows why it was edited
+  if (w.edited && w.code !== 'BR') for (const n of (w.notes ?? []).filter((x) => /^Eased/.test(x))) out.push(`  - Note: ${n}`);
   if (w.role === 'S') return out;
   if (run) {
     const [first, ...rest] = runLine(run, trail);
@@ -84,7 +92,8 @@ function workoutBlock(w, ctx, run, today, seen = new Set()) {
     d.push(`time ${run.movingSec / 60 - w.plannedMin >= 0 ? '+' : ''}${Math.round(run.movingSec / 60 - w.plannedMin)} min`);
     if (!trail && w.plannedKm) d.push(`distance ${run.distanceKm - w.plannedKm >= 0 ? '+' : ''}${r1(run.distanceKm - w.plannedKm)} km`);
     if (w.plannedVertM) d.push(`climbing ${run.gainM - w.plannedVertM >= 0 ? '+' : ''}${Math.round(run.gainM - w.plannedVertM)} m`);
-    out.push(`  - Versus plan: ${d.join(', ')}`);
+    const c = compliance(w, run, today, ctx.mode);
+    out.push(`  - Versus plan: ${d.join(', ')}${c.level ? `; ${c.label}` : ''}`);
   } else if (w.date < today) {
     out.push('  - Done: no run matched (missed, or not matched in History).');
   }
@@ -169,6 +178,11 @@ export function aiReport({ plan, runs: allRuns, settings, today, range = 'recent
     const msgs = (plan.messages ?? []).filter((m) => m.level !== 'info');
     for (const m of msgs) L.push(`- App warning: ${m.text}`);
     for (const a of advice) L.push(`- App advice now: ${a.text}`);
+    const rd = readiness(plan, runs, today);
+    if (rd && rd.planWeeks > 0) {
+      const word = { ok: 'on track', near: 'a little behind', behind: 'behind', none: 'no verdict' };
+      L.push(`- Race readiness (${rd.weeksToRace} weeks to race), my last ${rd.planWeeks} finished plan week${rd.planWeeks === 1 ? '' : 's'} (${rd.window.from} to ${rd.window.to}) against what the plan asked for: ${rd.rows.map((x) => `${x.label.toLowerCase()} ${x.now} ${x.unit} of ${x.planned} planned (peak ${x.peak ?? '–'}), ${word[x.status]}`).join('; ')}. Overall: ${word[rd.overall]}.`);
+    }
     L.push('');
   }
 

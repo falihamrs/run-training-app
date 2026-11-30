@@ -146,8 +146,11 @@ pace, because it comes from a wrist or foot sensor. Heart rate and climbing stil
 On the Plan screen, "Copy report" or "Download .md" makes one Markdown file to paste into an AI chat. It
 holds the race, your thresholds and zones, schedule and baseline, the app's warnings and advice, then week
 by week the target, planned and done volume and each workout with the run matched to it (laps and typed
-climbing included), plus unplanned runs and the runs before the plan. Choose the last 4 weeks and next 4
-(short enough to paste) or the whole plan. Nothing is sent anywhere: you copy it yourself.
+climbing included), plus unplanned runs and the runs before the plan. Each done workout says how close it
+came to the plan (on plan, a little short or long, well short or over) and carries your how-it-felt notes;
+eased sessions say why (time away, a tune-up race); a tune-up race is described as a race; the overview has
+the race-readiness numbers; and the changes you made are listed at the end. Choose the last 4 weeks and
+next 4 (short enough to paste), the whole plan or custom dates. Nothing is sent anywhere: you copy it yourself.
 
 ## Editing workouts
 

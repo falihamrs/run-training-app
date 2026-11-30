@@ -75,3 +75,22 @@ test('every run appears exactly once, also when matched across weeks or twice', 
   const late = aiReport({ plan, runs, settings, today: addDays(plan.raceDate, 10), range: 'all' });
   assert.match(late, /## Runs after the weeks above[\s\S]*14\.4 km/);
 });
+
+test('the report explains tune-up races, eased sessions, how close a run came to the plan, and readiness', async () => {
+  const { applyChange } = await import('../js/core/edits.js');
+  const { generatePlan } = await import('../js/core/plan/generate.js');
+  const { settingsFor, hist, TERRAIN } = await import('./helpers/plan.js');
+  const settings = settingsFor({ mode: 'trail', distanceKm: 25, gain: 1200, runs: 4, weeks: 16, terrain: TERRAIN });
+  let plan = generatePlan(settings, hist(), { today: '2026-12-28' }).plan;
+  const day = (n, i) => addDays(plan.weeks[n - 1].start, i);
+  const today = day(3, 2);
+  plan = applyChange(plan, { op: 'tuneUp', date: day(7, 5), distanceKm: 12, gainM: 500 }, { today }).plan;
+  const long1 = plan.weeks[0].workouts.find((w) => w.role === 'L');
+  const runs = [{ id: 1, date: long1.date, matchedWorkoutId: long1.id, distanceKm: 9, movingSec: long1.plannedMin * 60 * 1.6, avgPaceSecPerKm: 420, gainM: 80 }];
+  const md = aiReport({ plan, runs, settings, today, range: 'all', history: hist() });
+  assert.match(md, /A tune-up race, not a training session: 12 km with 500 m of climbing, expected about/);
+  assert.doesNotMatch(md, /Note: A tune-up race/);
+  assert.match(md, /  - Note: Eased around the tune-up race on /);
+  assert.match(md, /Versus plan: time \+\d+ min[^\n]*; well over \(160% of planned time\)/);
+  assert.match(md, /- Race readiness \(\d+ weeks to race\), my last 2 finished plan weeks/);
+});
