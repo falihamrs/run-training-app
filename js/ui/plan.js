@@ -3,7 +3,7 @@ import { generatePlan } from '../core/plan/generate.js';
 import { planCsv, stepLines, weekText, workoutText } from '../core/export.js';
 import { resolveTargets } from '../core/targets.js';
 import { WEEKDAYS, addDays, diffDays, nextMonday } from '../core/dates.js';
-import { compareRun, compliance, planAdvice, regenerateFrom, runsByWorkout, runsToUnlink, weekProgress, workoutStatus } from '../core/tracking.js';
+import { compareRun, compliance, planAdvice, rebuildImpact, regenerateFrom, runsByWorkout, runsToUnlink, weekProgress, workoutStatus } from '../core/tracking.js';
 import { hasNotes, notesText } from '../core/runNotes.js';
 import { notesFormHtml, readNotesForm } from './runNotesForm.js';
 import { formatDuration } from '../core/units.js';
@@ -14,7 +14,7 @@ import { actualCsv, resolveRange } from '../core/exportRange.js';
 import { clipWeeks, rangeLabel } from '../core/rangeUtil.js';
 import { planIcs } from '../core/calendar.js';
 import { readiness } from '../core/readiness.js';
-import { AWAY_MAX_DAYS, applyChanges, canUndo, editsLostByRegen, lockReason, matchUpdates, tuneUpMinutes, undoLast, undoneIdMaps } from '../core/edits.js';
+import { AWAY_MAX_DAYS, adjustmentsKeptByRegen, applyChanges, canUndo, editsLostByRegen, lockReason, matchUpdates, tuneUpMinutes, undoLast, undoneIdMaps } from '../core/edits.js';
 import { applyPlanItems, parseChangeBlock, previewChanges, settingsWith } from '../core/aiChanges.js';
 import { esc, fmtDate } from './util.js';
 
@@ -118,7 +118,7 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
       ${aiExportHtml()}
       <p class="row">
         ${state.confirmRegen
-          ? `<span class="notice warn">Regenerate from ${esc(fmtDate(nextMonday(today), 'day'))}? Weeks before that stay as they are.${editsLostByRegen(state.plan, nextMonday(today)) ? ` Your ${editsLostByRegen(state.plan, nextMonday(today))} edit${editsLostByRegen(state.plan, nextMonday(today)) === 1 ? '' : 's'} in those weeks will be replaced.` : ''} <button type="button" class="primary" data-act="regen-confirm">Yes, regenerate</button> <button type="button" data-act="cancel-regen">Cancel</button></span>`
+          ? `<span class="notice warn">Regenerate from ${esc(fmtDate(nextMonday(today), 'day'))}? Weeks before that stay as they are.${regenWarn()} <button type="button" class="primary" data-act="regen-confirm">Yes, regenerate</button> <button type="button" data-act="cancel-regen">Cancel</button></span>`
           : '<button type="button" data-act="regen">Regenerate from next Monday</button>'}
         ${state.confirmNew
           ? '<span class="notice warn">Discard this plan and start a new one? Matched runs keep their record. <button type="button" class="danger" data-act="generate">Yes, start over</button> <button type="button" data-act="cancel-regen">Cancel</button></span>'
@@ -140,6 +140,16 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
   }
 
   /** Time away / not feeling 100% and tune-up races: two small forms that become plan edits (undo works). */
+  // what a rebuild from next Monday replaces and keeps, in one sentence for the confirm and the AI preview
+  function regenWarn() {
+    const lost = editsLostByRegen(state.plan, nextMonday(today));
+    const kept = adjustmentsKeptByRegen(state.plan, nextMonday(today));
+    const races = kept.filter((x) => /^Tune-up race/.test(x)).length;
+    const away = kept.length - races;
+    const keptText = [races ? `${races} tune-up race${races === 1 ? '' : 's'}` : '', away ? `${away} time${away === 1 ? '' : 's'} away` : ''].filter(Boolean).join(' and ');
+    return `${lost ? ` Your ${lost} ${kept.length ? 'other ' : ''}edit${lost === 1 ? '' : 's'} in those weeks will be replaced.` : ''}${keptText ? ` Your ${keptText} ${kept.length === 1 ? 'is' : 'are'} kept and applied again.` : ''}`;
+  }
+
   function adjustHtml() {
     const a = state.adj;
     const p = state.plan;
@@ -305,7 +315,6 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
         ${it.reason ? `<div class="small muted">Reason: ${esc(it.reason)}</div>` : ''}
         ${it.error ? `<div class="small err">${it.kind === 'unknown' ? '' : 'Refused: '}${esc(it.error)}</div>` : ''}</li>`;
     };
-    const lost = editsLostByRegen(state.plan, nextMonday(today));
     const hasSetting = items.some((it, i) => it.kind === 'setting' && a.checked.has(i));
     return `<details class="card" id="ai-feedback" ${a ? 'open' : ''}><summary><strong>Apply AI feedback</strong> <span class="muted small">upload or paste the AI's answer to the report</span></summary>
       <p class="muted small">Upload the AI's answer (.md or .txt) or paste it. The app reads only the <code>plan-changes</code> block at the end of the answer and shows each change for you to accept.</p>
@@ -316,7 +325,8 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
       ${a?.error ? `<p class="notice error">${esc(a.error)}</p>` : ''}
       ${items.length ? `<p class="small">${esc(a.source)}: ${items.filter((x) => x.status === 'ok').length} change${items.filter((x) => x.status === 'ok').length === 1 ? '' : 's'} can be applied, ${items.filter((x) => x.status === 'refused').length} refused${items.some((x) => x.status === 'suggestion') ? ', 1 threshold suggestion' : ''}.</p>
         <ul class="ai-items">${items.map(row).join('')}</ul>
-        ${hasSetting ? `<p class="notice warn small">Setting changes are saved in Settings and rebuild the plan from ${esc(fmtDate(nextMonday(today), 'day'))}.${lost ? ` Your ${lost} edit${lost === 1 ? '' : 's'} in those weeks will be replaced.` : ''} The plan changes are applied after that, where their workout still exists. Undo restores the plan, but the settings stay changed.</p>` : ''}
+        ${hasSetting ? `<div class="notice warn small"><p>Setting changes are saved in Settings and rebuild the plan from ${esc(fmtDate(nextMonday(today), 'day'))}, also from your recent runs, so more than the setting can change.${esc(regenWarn())} The plan changes are applied after that, where their workout still exists. Undo restores the plan, but the settings stay changed.</p>
+          ${a.impact?.length ? `<p><strong>What the rebuild changes</strong></p><ul class="impact">${a.impact.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}</div>` : ''}
         <p class="row"><button type="button" class="primary" data-act="ai-apply" ${a.checked.size ? '' : 'disabled'}>Apply selected</button> <button type="button" data-act="ai-discard">Discard</button></p>` : ''}
       ${a?.result ? `<p class="notice ${a.result.kind}" role="status">${esc(a.result.text)}</p>` : ''}
     </details>`;
@@ -342,7 +352,7 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     if (!settingItems.length) return { plan: state.plan, settings: getSettings() };
     const next = settingsWith(getSettings(), settingItems);
     const history = await getHistory({ planStart: nextMonday(today) });
-    const rg = regenerateFrom(state.plan, next, history, { today, now: new Date().toISOString() });
+    const rg = regenerateFrom(state.plan, next, history, { today, now: new Date().toISOString(), runs: state.runs });
     return { plan: rg.plan, settings: next, messages: rg.messages };
   }
 
@@ -352,6 +362,7 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     const a = state.ai;
     const settingItems = a.items.filter((it, i) => it.kind === 'setting' && it.status === 'ok' && a.checked.has(i));
     const { plan: base, messages } = await planAfterSettings(settingItems);
+    a.impact = settingItems.length && base ? rebuildImpact(state.plan, base, nextMonday(today)) : [];
     const fresh = base ? previewChanges(base, getSettings(), a.raw, { today, runs: state.runs, from: state.plan }) : a.items;
     a.items = a.items.map((old, i) => {
       if (old.kind !== 'plan') return old;
@@ -374,6 +385,7 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     let plan = state.plan;
     const done = [];
     const skipped = [];
+    let keptNote = '';
     if (settingItems.length) {
       if (!applySettings) { a.result = { kind: 'error', text: 'Settings cannot be changed from here.' }; return render(); }
       if (isSettingsDirty()) { a.result = { kind: 'error', text: 'Settings has unsaved changes. Save or undo them in Settings first, then apply again.' }; return render(); }
@@ -381,12 +393,14 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
       try { next = await applySettings(settingsWith(getSettings(), settingItems)); }
       catch (err) { a.result = { kind: 'error', text: `The settings could not be saved: ${err.message}` }; return render(); }
       const history = await getHistory({ planStart: nextMonday(today) });
-      const rg = regenerateFrom(plan, next, history, { today, now: at });
+      const rg = regenerateFrom(plan, next, history, { today, now: at, runs: state.runs });
       if (!rg.plan) {
         a.result = { kind: 'error', text: `The settings were saved, but the plan could not be rebuilt: ${rg.messages.map((m) => m.text).join(' ')} Change the settings back in Settings, or press Regenerate after fixing them.` };
         return render();
       }
       state.messages = rg.messages;
+      if (rg.dropped?.length) skipped.push(`Could not be kept after the rebuild: ${rg.dropped.join('; ')}.`);
+      keptNote = rg.kept?.length ? ` Kept after the rebuild: ${rg.kept.join('; ')}.` : '';
       plan = { ...rg.plan, edits: [...(rg.plan.edits ?? []), ...settingItems.map((it) => ({ at, source: 'ai', change: it.change, summary: `${it.setting.label} (plan rebuilt from ${nextMonday(today)})`, reason: it.reason, warnings: [] }))] };
       done.push(...settingItems.map((it) => it.setting.label));
     }
@@ -403,7 +417,7 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     if (storage) {
       try { await storage.savePlan(plan); } catch (err) { a.result = { kind: 'error', text: `The changes could not be saved: ${err.message}` }; return render(); }
     }
-    state.ai = { items: [], checked: new Set(), error: null, source: a.source, result: { kind: skipped.length ? 'warn' : 'ok', text: `Applied ${done.length} change${done.length === 1 ? '' : 's'}: ${done.join('; ')}.${skipped.length ? ` Not applied: ${skipped.join(' ')}` : ''} Undo is in the plan header.` } };
+    state.ai = { items: [], checked: new Set(), error: null, source: a.source, result: { kind: skipped.length ? 'warn' : 'ok', text: `Applied ${done.length} change${done.length === 1 ? '' : 's'}: ${done.join('; ')}.${keptNote}${skipped.length ? ` Not applied: ${skipped.join(' ')}` : ''} Undo is in the plan header.` } };
     render();
   }
 
@@ -672,7 +686,7 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     try {
     if (keepPast && state.plan) {
       const history = await getHistory({ planStart: nextMonday(today) });
-      r = regenerateFrom(state.plan, settings, history, { today, now });
+      r = regenerateFrom(state.plan, settings, history, { today, now, runs: state.runs });
     } else {
       const history = await getHistory();
       r = generatePlan(settings, history, { today, id: 'main', now, overrideEntry: override || Boolean(state.plan?.entryOverridden) });
@@ -698,7 +712,8 @@ export function mountPlan(el, { storage, today, getSettings, getHistory, goto, o
     }
     state.plan = r.plan;
     if (storage) {
-      try { await storage.savePlan(r.plan); state.notice = { kind: 'ok', text: 'Plan saved in this browser.' }; }
+      const extra = keepPast ? `${r.kept?.length ? ` Kept: ${r.kept.join('; ')}.` : ''}${r.dropped?.length ? ` Could not be kept: ${r.dropped.join('; ')}.` : ''}` : '';
+      try { await storage.savePlan(r.plan); state.notice = { kind: r.dropped?.length ? 'warn' : 'ok', text: `Plan saved in this browser.${extra}` }; }
       catch (err) { state.notice = { kind: 'error', text: `The plan could not be saved: ${err.message}` }; }
     }
     render();

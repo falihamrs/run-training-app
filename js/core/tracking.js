@@ -2,6 +2,7 @@
 import { addDays, diffDays, nextMonday } from './dates.js';
 import { generatePlan } from './plan/generate.js';
 import { analyzeHistory } from './history.js';
+import { applyChange } from './edits.js';
 
 const isRunWorkout = (w) => w.role !== 'S';
 
@@ -143,7 +144,7 @@ export function planAdvice(plan, runs, today) {
  * Regenerate from the next Monday. Past weeks stay locked; the new weeks continue the numbering.
  * @returns {{status, messages, plan}} same shape as generatePlan
  */
-export function regenerateFrom(oldPlan, settings, history, { today, now = null } = {}) {
+export function regenerateFrom(oldPlan, settings, history, { today, now = null, runs = [] } = {}) {
   const newStart = nextMonday(today);
   const keep = oldPlan.weeks.filter((w) => w.start < newStart).map((w) => ({ ...w, locked: true }));
   const s = { ...settings, schedule: { ...settings.schedule, startDate: newStart } };
@@ -167,5 +168,58 @@ export function regenerateFrom(oldPlan, settings, history, { today, now = null }
   });
   // the log of changes carries over, and the regeneration itself can be undone
   const undo = [...(oldPlan.undo ?? []), { label: `Regenerate from ${newStart}`, weeks: oldPlan.weeks, edits: oldPlan.edits ?? [] }].slice(-10);
-  return { ...r, plan: { ...r.plan, startDate: keep.length ? oldPlan.startDate : r.plan.startDate, weeks: [...keep, ...weeks], regeneratedAt: now, edits: oldPlan.edits ?? [], undo } };
+  // tune-up races and time away are about the calendar, not about how the plan was built: put them back
+  // into the rebuilt weeks (the parts that fall before the new start are still in the kept weeks)
+  const isAdjust = (e) => (e.change?.op === 'tuneUp' && e.change.date >= newStart) || (e.change?.op === 'away' && e.change.to >= newStart);
+  const oldEdits = oldPlan.edits ?? [];
+  let plan = { ...r.plan, startDate: keep.length ? oldPlan.startDate : r.plan.startDate, weeks: [...keep, ...weeks], regeneratedAt: now, edits: oldEdits.filter((e) => !isAdjust(e)), undo };
+  const kept = [];
+  const dropped = [];
+  for (const e of oldEdits.filter(isAdjust)) {
+    const change = e.change.op === 'away' && e.change.from < newStart ? { ...e.change, from: newStart } : e.change;
+    const res = applyChange(plan, change, { today, source: 'manual', runs, at: e.at });
+    if (res.ok) {
+      plan = res.plan;
+      const last = plan.edits[plan.edits.length - 1];
+      plan.edits[plan.edits.length - 1] = { ...last, change: e.change, reason: e.reason ?? null };
+      kept.push(res.summary);
+    } else dropped.push(`${e.summary} (${res.error})`);
+  }
+  return { ...r, plan, kept, dropped };
+}
+
+/**
+ * What a rebuild from `from` changes, for showing before it is applied: per-week planned volume that moves
+ * by 15% or more, the busiest week, the longest long run, how much of the climbing target is placed, and
+ * the down weeks. Returns plain sentences.
+ */
+export function rebuildImpact(oldPlan, newPlan, from) {
+  if (!oldPlan || !newPlan) return [];
+  const trail = newPlan.mode === 'trail';
+  const fut = (p) => p.weeks.filter((w) => w.start >= from);
+  const [a, b] = [fut(oldPlan), fut(newPlan)];
+  if (!b.length) return [];
+  const vol = (w) => (trail ? w.plannedMin / 60 : w.plannedKm ?? 0);
+  const unit = trail ? 'h' : 'km';
+  const f1 = (v) => Math.round(v * 10) / 10;
+  const out = [];
+  const byStart = new Map(a.map((w) => [w.start, w]));
+  const moved = b.map((w) => ({ w, old: byStart.get(w.start) })).filter(({ w, old }) => old && Math.abs(vol(w) - vol(old)) >= Math.max(0.15 * vol(old), trail ? 0.25 : 3));
+  if (moved.length) {
+    const shown = moved.slice(0, 4).map(({ w, old }) => `week ${w.n} ${f1(vol(old))} → ${f1(vol(w))} ${unit}`);
+    out.push(`Planned volume changes by 15% or more in ${moved.length} of ${b.length} weeks: ${shown.join(', ')}${moved.length > 4 ? ' and more' : ''}.`);
+  } else out.push('Weekly volume stays within 15% of the current plan.');
+  const busiest = (ws) => ws.reduce((m, w) => (vol(w) > vol(m) ? w : m), ws[0]);
+  const [pa, pb] = [busiest(a.length ? a : b), busiest(b)];
+  out.push(`Busiest week: ${f1(vol(pb))} ${unit} in week ${pb.n} (now ${f1(vol(pa))} ${unit} in week ${pa.n}).`);
+  const longest = (ws) => Math.max(0, ...ws.flatMap((w) => w.workouts).filter((x) => x.role === 'L').map((x) => x.plannedMin));
+  const firstLong = (ws) => ws.find((w) => w.workouts.some((x) => x.role === 'L' && x.plannedMin === longest(ws)))?.n;
+  if (longest(b)) out.push(`Longest long run: ${longest(b)} min in week ${firstLong(b)} (now ${longest(a)} min${a.length ? ` in week ${firstLong(a)}` : ''}).`);
+  if (trail) {
+    const placed = (ws) => { const t = ws.reduce((s, w) => s + (w.targetVertM ?? 0), 0); return t ? Math.round((100 * ws.reduce((s, w) => s + (w.plannedVertM ?? 0), 0)) / t) : null; };
+    if (placed(b) != null) out.push(`Climbing placed: ${placed(b)}% of the weekly targets (now ${placed(a)}%).`);
+  }
+  const downs = (ws) => ws.filter((w) => w.kind === 'down').map((w) => w.n).join(', ');
+  if (downs(a) !== downs(b)) out.push(`Down weeks move: ${downs(b) || 'none'} (now ${downs(a) || 'none'}).`);
+  return out;
 }

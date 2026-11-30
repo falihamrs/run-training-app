@@ -62,7 +62,7 @@ const fs = require('fs');
   await page.click('[data-page="plan"]'); await page.waitForTimeout(400);
   out.afterReload = { movedStillThere: await page.locator(`[data-copy-workout="${newId}"]`).count(), easyTag: await art(qId).locator('.tag', { hasText: 'edited' }).count(), undoButton: await page.locator('[data-act="undo"]').count() };
   await page.click('[data-act="regen"]');
-  out.regenWarning = (await page.textContent('#page-plan')).match(/Your \d+ edits? in those weeks will be replaced\./)?.[0] ?? null;
+  out.regenWarning = (await page.textContent('#page-plan')).match(/Your \d+ (other )?edits? in those weeks will be replaced\./)?.[0] ?? null;
   out.errors = errors;
   console.log(JSON.stringify(out, null, 1));
   const ok = /→|Saved/.test(out.length.msg) && out.move.found === 1 && /Easy run/.test(out.easy) && out.scale.after !== out.scale.before

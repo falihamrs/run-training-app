@@ -208,7 +208,9 @@ expected time (estimated from your race prediction if left empty). It replaces t
 the week's main quality session; hard sessions in the 3 days before are made easy, the 2 days after are
 easy runs, and strength the day before and after is dropped. You are warned when the week ends far over
 its target or is a down or taper week. Both are ordinary edits: Undo reverses them and regenerating
-replaces them. They are added by hand only; an AI answer cannot add them.
+replaces them. They are added by hand only; an AI answer cannot add them. Tune-up races and time away survive a
+regeneration (by hand or from AI setting changes): they are applied again to the rebuilt weeks, and any that
+no longer fit (for example a tune-up race now less than 2 weeks before a moved race) are named in the message.
 
 **Sessions run on another day.** A TCX file does not say which planned workout it was, so a run is
 matched by date when you import it: a planned run within 1 day that has no run yet (nearest day first, then
@@ -239,8 +241,8 @@ a separate calendar you can clear first.
 
 **Race readiness.** Beside the plan, a card compares your finished plan weeks (up to the last 4) with what the
 plan asked for in those weeks: longest run, weekly time and weekly climbing (road: longest run and weekly km).
-At 85% or more of the plan a row is "On track", from 60% "A little behind", below that "Behind". The peak
-the plan builds to is shown for scale.
+At 85% or more of the plan a row is "On track", from 60% "A little behind", below that "Behind". The longest
+long run and the busiest week the plan actually schedules are shown for scale.
 
 **Notices.** Warnings and info about the plan (below-baseline start, climbing that cannot be placed, and so
 on) sit in one collapsible "Plan notes" block, open after you generate a plan and closed after that. The
@@ -265,6 +267,9 @@ upload its answer (.md or .txt) or paste it. Each change is listed with the AI's
 - Setting changes (runs per week, long-run day, terrain or availability of a day) are saved in Settings
   and rebuild the plan from next Monday. The workout changes are then checked against the rebuilt plan;
   when the rebuild moved a session to another day, the change follows it (same week, same kind of session).
+  A rebuild also uses your recent runs, so it can change much more than the setting: before you apply,
+  the preview lists what it changes (weeks whose volume moves by 15% or more, the busiest week, the longest
+  long run, how much of the climbing target is placed, down weeks) and which edits it replaces or keeps.
 - A threshold change is only a suggestion: "Review in Settings" opens it pre-filled for you to add.
 - "Apply selected" is one step that "Undo last change" reverses (settings stay changed).
 - Applied changes, with their reasons, appear in the next report, so the AI knows what it changed.

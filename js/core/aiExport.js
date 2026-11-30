@@ -167,7 +167,7 @@ export function aiReport({ plan, runs: allRuns, settings, today, range = 'recent
     L.push('');
   } else {
     L.push('## Plan overview');
-    L.push(`- ${plan.weeks.length} weeks from ${plan.startDate} to ${plan.raceDate}. Peak ${trail ? `${plan.peak.hours} h and ${plan.peak.vertM} m climbing` : `${plan.peak.km} km`} a week.`);
+    L.push(`- ${plan.weeks.length} weeks from ${plan.startDate} to ${plan.raceDate}. Peak week target ${trail ? `${plan.peak.hours} h and ${plan.peak.vertM} m climbing` : `${plan.peak.km} km`}; the longest scheduled long run is ${Math.max(0, ...plan.weeks.flatMap((w) => w.workouts).filter((x) => x.role === 'L').map((x) => x.plannedMin))} min.`);
     const runsOf = [];
     for (const w of plan.weeks) {
       const last = runsOf.at(-1);

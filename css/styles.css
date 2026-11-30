@@ -218,3 +218,4 @@ form.run-notes .note-label { margin-top: .4rem; }
 .cmp-dot.cmp-green { background: var(--ok); } .cmp-dot.cmp-yellow { background: var(--warn); } .cmp-dot.cmp-orange { background: var(--serious); } .cmp-dot.cmp-red { background: var(--err); }
 .daystrip .item.cmp-bg-green { background: var(--ok-bg); } .daystrip .item.cmp-bg-yellow { background: var(--warn-bg); }
 .daystrip .item.cmp-bg-orange { background: var(--serious-bg); } .daystrip .item.cmp-bg-red { background: var(--err-bg); }
+.impact { margin: .25rem 0 .25rem 1.1rem; padding: 0; } .notice.small p { margin: .25rem 0; }

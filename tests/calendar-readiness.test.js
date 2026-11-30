@@ -62,7 +62,7 @@ test('readiness: runs that follow the plan are on track, no runs are behind', ()
   assert.equal(good.overall, 'ok');
   const long = good.rows.find((x) => x.key === 'long');
   assert.equal(long.now, long.planned);
-  assert.equal(long.peak, plan.peak.longRunMin);
+  assert.equal(long.peak, Math.max(...plan.weeks.flatMap((w) => w.workouts).filter((w) => w.role === "L").map((w) => w.plannedMin)));
   assert.ok(good.weeksToRace > 0);
   const early = readiness(plan, [{ id: 1, date: addDays(plan.startDate, -2), distanceKm: 30, movingSec: 4 * 3600, gainM: 900 }, ...done.filter((r) => r.date <= addDays(w(1).start, 6))], addDays(w(2).start, 1));
   assert.equal(early.planWeeks, 1);

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyChange, applyChanges, editsLostByRegen, tuneUpMinutes, undoLast } from '../js/core/edits.js';
+import { adjustmentsKeptByRegen, applyChange, applyChanges, editsLostByRegen, tuneUpMinutes, undoLast } from '../js/core/edits.js';
+import { rebuildImpact, regenerateFrom } from '../js/core/tracking.js';
 import { addDays, diffDays } from '../js/core/dates.js';
 import { generatePlan } from '../js/core/plan/generate.js';
 import * as W from '../js/core/plan/workouts.js';
@@ -40,7 +41,8 @@ test('time away, pause: the days become rest and the return days are eased', () 
   if (long) assert.equal(long.plannedMin, Math.max(15, Math.round((all(trail).find((x) => x.id === long.id).plannedMin * 0.7) / 5) * 5));
   assert.match(res.summary, /Time away .* removed, .* eased, easing back in until/);
   consistent(r.plan);
-  assert.equal(editsLostByRegen(r.plan, wk(trail, 5).start) > 0, true);
+  assert.equal(editsLostByRegen(r.plan, wk(trail, 3).start), 0, 'time away is kept by a rebuild, not lost');
+  assert.equal(adjustmentsKeptByRegen(r.plan, wk(trail, 3).start).length, 1);
   const undone = undoLast(r.plan);
   assert.deepEqual(undone.weeks, trail.weeks);
 });
@@ -123,4 +125,59 @@ test('tune-up race: estimate and refusals', () => {
   const down = trail.weeks.find((w) => w.kind === 'down' && w.n > 2 && diffDays(w.start, trail.raceDate) > 20);
   const rd = applyChange(trail, { op: 'tuneUp', date: addDays(down.start, 5), distanceKm: 10 }, { today });
   assert.ok(rd.warnings.some((w) => /down week/.test(w)));
+});
+
+test('a rebuild keeps tune-up races and time away, and counts only other edits as lost', () => {
+  const s0 = settingsFor({ mode: 'trail', distanceKm: 25, gain: 1200, runs: 4, weeks: 16, terrain: TERRAIN });
+  const today2 = addDays(trail.startDate, 9); // in week 2; the rebuild starts with week 3
+  const sat7 = addDays(wk(trail, 7).start, 5);
+  const awayFrom = addDays(wk(trail, 2).start, 5); // Sat of week 2 to Tue of week 3: crosses the rebuild start
+  const awayTo = addDays(awayFrom, 3);
+  const q2 = wk(trail, 9).workouts.find((w) => w.role === 'Q2');
+  let p = applyChanges(trail, [
+    { op: 'tuneUp', date: sat7, distanceKm: 12, gainM: 500, name: 'Club' },
+    { op: 'away', from: awayFrom, to: awayTo, mode: 'pause' },
+    { op: 'duration', workout: q2.id, minutes: q2.plannedMin - 10 },
+  ], { today: today2 }).plan;
+  assert.equal(editsLostByRegen(p, wk(trail, 3).start), 1, 'only the hand edit is lost');
+  assert.equal(adjustmentsKeptByRegen(p, wk(trail, 3).start).length, 2);
+  const s1 = JSON.parse(JSON.stringify(s0));
+  s1.schedule.dayTerrain.Thu = 'incline';
+  const rg = regenerateFrom(p, s1, hist(), { today: today2, now: '2027-01-08T00:00:00Z' });
+  assert.ok(rg.plan, JSON.stringify(rg.messages));
+  assert.equal(rg.kept.length, 2, rg.dropped.join(' | '));
+  assert.equal(rg.dropped.length, 0);
+  const all = rg.plan.weeks.flatMap((w) => w.workouts);
+  const br = all.filter((w) => w.code === 'BR');
+  assert.equal(br.length, 1);
+  assert.equal(br[0].date, sat7);
+  // time away: the days from the rebuild start to the last day away hold nothing; week 2 (kept) is as it was
+  assert.ok(!all.some((w) => w.date >= wk(trail, 3).start && w.date <= awayTo), 'days away are rest again');
+  assert.deepEqual(rg.plan.weeks[1], { ...p.weeks[1], locked: true }, 'the kept week is not eased twice');
+  // the edit log keeps one entry per adjustment, with the original change
+  assert.equal(rg.plan.edits.filter((e) => e.change.op === 'tuneUp').length, 1);
+  assert.equal(rg.plan.edits.find((e) => e.change.op === 'away').change.from, awayFrom);
+  // a second rebuild keeps them again, still once
+  const rg2 = regenerateFrom(rg.plan, s1, hist(), { today: today2 });
+  assert.equal(rg2.plan.weeks.flatMap((w) => w.workouts).filter((w) => w.code === 'BR').length, 1);
+  assert.equal(rg2.plan.edits.filter((e) => e.change.op === 'tuneUp').length, 1);
+  // the impact text compares the two plans
+  const lines = rebuildImpact(p, rg.plan, wk(trail, 3).start);
+  assert.ok(lines.some((l) => /^Busiest week: /.test(l)));
+  assert.ok(lines.some((l) => /^Longest long run: \d+ min in week \d+ \(now \d+ min/.test(l)));
+  assert.ok(lines.some((l) => /^Climbing placed: \d+% of the weekly targets \(now \d+%\)/.test(l)));
+  assert.deepEqual(rebuildImpact(p, p, wk(trail, 3).start).filter((l) => /changes by/.test(l)), []);
+});
+
+test('a tune-up race that no longer fits after a rebuild is reported, not silently lost', () => {
+  const s0 = settingsFor({ mode: 'trail', distanceKm: 25, gain: 1200, runs: 4, weeks: 16, terrain: TERRAIN });
+  const today2 = addDays(trail.startDate, 9);
+  const p = applyChange(trail, { op: 'tuneUp', date: addDays(trail.raceDate, -20), distanceKm: 10 }, { today: today2 }).plan;
+  const s1 = JSON.parse(JSON.stringify(s0));
+  s1.race.date = addDays(trail.raceDate, -10); // race moved earlier: the tune-up is now too close
+  const rg = regenerateFrom(p, s1, hist(), { today: today2 });
+  assert.ok(rg.plan);
+  assert.equal(rg.kept.length, 0);
+  assert.equal(rg.dropped.length, 1);
+  assert.match(rg.dropped[0], /2 weeks before/);
 });

@@ -222,7 +222,7 @@ export function applyChange(planIn, change, { today, source = 'manual', runs = [
     summary = `${label} → easy run ${min} min`;
     makeEasy(plan, w, min);
   }
-  if (w && op !== 'rest') w.edited = true;
+  if (w && op !== 'rest') { w.edited = true; delete w.adjusted; }
   retotal(plan, week);
   const problems = ruleProblems(plan, week, op === 'rest' ? null : w, before, { moved: op === 'move', oldMin });
   if (crossWeek) {
@@ -265,8 +265,8 @@ function swapWorkouts(plan, change, { today, source, runs, at }) {
   const labelB = `${b.weekday} ${b.name}`;
   const dayTerrain = plan.settingsSnapshot?.dayTerrain ?? {};
   const [da, dateA, dateB] = [a.weekday, a.date, b.date];
-  Object.assign(a, { date: dateB, weekday: b.weekday, id: newA, terrain: isRun(a) ? dayTerrain[b.weekday] ?? a.terrain : a.terrain, edited: true });
-  Object.assign(b, { date: dateA, weekday: da, id: newB, terrain: isRun(b) ? dayTerrain[da] ?? b.terrain : b.terrain, edited: true });
+  Object.assign(a, { date: dateB, weekday: b.weekday, id: newA, terrain: isRun(a) ? dayTerrain[b.weekday] ?? a.terrain : a.terrain, edited: true, adjusted: false });
+  Object.assign(b, { date: dateA, weekday: da, id: newB, terrain: isRun(b) ? dayTerrain[da] ?? b.terrain : b.terrain, edited: true, adjusted: false });
   sortWeek(week);
   retotal(plan, week);
   const problems = [...new Set([a, b].flatMap((w) => ruleProblems(plan, week, w, before, { moved: true })))];
@@ -318,6 +318,7 @@ function ease(plan, week, w, how, note, { easy = false } = {}) {
     setMinutes(plan, w, resizeEasy(w, min));
   } else makeEasy(plan, w, Math.min(min, w.plannedMin));
   w.edited = true;
+  w.adjusted = true;
   w.notes = [...(w.notes ?? []), note];
   return 'eased';
 }
@@ -469,7 +470,7 @@ function addTuneUp(plan, change, { today, source, runs, at }) {
   const title = `Tune-up race${name ? `: ${name}` : ''}, ${km} km${gain ? `, ${gain} m` : ''}`;
   const steps = [{ kind: 'warmup', durationMin: 12, zone: 'Z2' }, { kind: 'work', durationMin: est, zone: est > 90 ? 'Z3' : 'Z4', flat: !gain, ...(gain ? { climbM: gain } : {}), note: `Race ${km} km${gain ? ` with ${gain} m of climbing` : ''}; practise race-day routine and fuelling` }];
   const br = { id: `w${week.n}-${day}`, date, weekday: day, week: week.n, code: 'BR', name: title, role: 'Q1', terrain: trail ? (gain ? 'hills' : 'flat') : 'flat',
-    steps, plannedMin: W.totalMinutes(steps), plannedKm: km, plannedVertM: gain, notes: ['A tune-up race: run it hard or as a controlled rehearsal. The days around it are kept easy.'], locked: false, edited: true };
+    steps, plannedMin: W.totalMinutes(steps), plannedKm: km, plannedVertM: gain, notes: ['A tune-up race: run it hard or as a controlled rehearsal. The days around it are kept easy.'], locked: false, edited: true, adjusted: true };
   week.workouts.push(br);
   let eased = 0;
   const note = `Eased around the tune-up race on ${fmtDay(date)}.`;
@@ -533,11 +534,16 @@ export function undoLast(plan) {
 }
 
 /** Edits made to weeks that a regeneration from `from` would rebuild. */
+/** Tune-up races and time away that a rebuild from `from` keeps (they are applied again to the new weeks). */
+export function adjustmentsKeptByRegen(plan, from) {
+  return (plan.edits ?? []).filter((e) => (e.change?.op === 'tuneUp' && e.change.date >= from) || (e.change?.op === 'away' && e.change.to >= from)).map((e) => e.summary);
+}
+
 export function editsLostByRegen(plan, from) {
   const rebuilt = new Set(plan.weeks.filter((w) => w.start >= from).map((w) => w.n));
-  return plan.weeks.filter((w) => rebuilt.has(w.n)).flatMap((w) => w.workouts).filter((w) => w.edited).length
-    + (plan.edits ?? []).filter((e) => e.change?.op === 'rest' && rebuilt.has(Number(String(e.change.workout).match(/^w(\d+)-/)?.[1]))).length
-    + (plan.edits ?? []).filter((e) => e.change?.op === 'away' && (e.weeks ?? []).some((n) => rebuilt.has(n))).length;
+  // sessions changed only by a tune-up race or time away are not lost: those are put back after a rebuild
+  return plan.weeks.filter((w) => rebuilt.has(w.n)).flatMap((w) => w.workouts).filter((w) => w.edited && !w.adjusted).length
+    + (plan.edits ?? []).filter((e) => e.change?.op === 'rest' && rebuilt.has(Number(String(e.change.workout).match(/^w(\d+)-/)?.[1]))).length;
 }
 
 /**
